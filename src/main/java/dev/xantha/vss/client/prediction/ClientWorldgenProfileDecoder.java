@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.common.worldgen.FreeTerraForgedRuntime;
 import dev.xantha.vss.common.processing.LodByteCompression;
+import dev.xantha.vss.common.worldgen.BlueprintSnapshotEncoding;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile;
 import java.io.IOException;
@@ -134,6 +135,11 @@ final class ClientWorldgenProfileDecoder {
                     JsonObject generatorRoot = profile.generatorData().length == 0 ? null : parse(LodByteCompression.decompress(
                             profile.generatorData(), profile.generatorCompression(), profile.generatorRawSize(),
                             WorldgenProfileS2CPayload.MAX_GENERATOR_RAW_BYTES));
+                    if (generatorRoot != null && generatorRoot.has("vss_blueprint")) {
+                        var section = generatorRoot.getAsJsonObject("vss_blueprint");
+                        if (BlueprintSnapshotEncoding.packed(section))
+                            generatorRoot.add("vss_blueprint", BlueprintSnapshotEncoding.unpack(section));
+                    }
                     java.util.function.Supplier<String> legacyIdentity = () -> PredictionCacheMigration.contentHash(
                             payload.formatVersion(), payload.seed(), profile, legacyRegistryHash.get(), generatorRoot);
                     if (generatorRoot != null) {
@@ -233,6 +239,7 @@ final class ClientWorldgenProfileDecoder {
                         continue;
                     }
                     if (javaSampler != null) {
+                        javaSampler=PredictionExecutionPlan.resolve(generatorRoot,registryRoot).javaSampler(javaSampler,generatorRoot);
                         publish(profile, javaSampler, generatorRoot, registryRoot, legacyIdentity, active, ready);
                         dimensionTiming.finish();
                         if (dev.xantha.vss.config.VSSClientConfig.CONFIG.debugLogging) {
@@ -314,6 +321,8 @@ final class ClientWorldgenProfileDecoder {
             biomeSource = new TerraBlenderEndBiomeSource(generatorRoot.getAsJsonObject("vss_terrablender_end"),
                     profile.seed(), registries);
         }
+        if(generatorRoot.has("vss_biolith"))
+            biomeSource=new BiolithBiomeSource(generatorRoot.getAsJsonObject("vss_biolith"),profile.seed(),registries);
         return biomeSource;
     }
 
@@ -329,16 +338,19 @@ final class ClientWorldgenProfileDecoder {
         boolean epochBased = generatorRoot.has(FreeTerraForgedRuntime.FIELD);
         NoiseBasedChunkGenerator generator;
         try {
-            generator = epochBased ? FreeTerraForgedRuntime.generator(
+            generator = generatorRoot.has("vss_original_stages") ? originalGenerator(generatorRoot, registries)
+                    : epochBased ? FreeTerraForgedRuntime.generator(
                     ClientWorldgenProfileDecoder.class.getClassLoader(), biomeSource, Holder.direct(settings))
                     : new NoiseBasedChunkGenerator(biomeSource, Holder.direct(settings));
         } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("FreeTerraForged runtime generator unavailable", failure);
         }
-        AutoCloseable owner = epochBased ? (AutoCloseable) generator : null;
+        AutoCloseable owner = (Object) generator instanceof AutoCloseable closeable ? closeable : null;
         try {
             RandomState randomState = FreeTerraForgedCompat.create(freeTerraForged && !epochBased,
                     profile.levelKey().equals(Level.OVERWORLD), registries.access(),
+                    generatorRoot.has("vss_freeterraforged_variant")
+                            ? generatorRoot.get("vss_freeterraforged_variant").getAsString() : null,
                     () -> RandomState.create(settings, registries.noiseLookup(), profile.seed()));
             if (epochBased) {
                 var type = net.minecraft.world.level.dimension.DimensionType.DIRECT_CODEC
@@ -359,7 +371,8 @@ final class ClientWorldgenProfileDecoder {
             sampler.bindDimensionType(generatorRoot);
             // Epic Terrain uses height-dependent cache_2d nodes. Its surface needs
             // NoiseChunk's evaluation order, including when no native library loads.
-            return registries.hasDensityNamespace("etn") ? new MinecraftColumnTerrainSampler(sampler) : sampler;
+            return generatorRoot.has("vss_original_stages") ? originalStages(sampler)
+                : registries.hasDensityNamespace("etn") ? new MinecraftColumnTerrainSampler(sampler) : sampler;
         } catch (ReflectiveOperationException | RuntimeException | Error failure) {
             if (owner != null) try { owner.close(); }
             catch (Exception cleanup) { failure.addSuppressed(cleanup); }
@@ -367,6 +380,20 @@ final class ClientWorldgenProfileDecoder {
             if (failure instanceof Error error) throw error;
             throw new IllegalStateException("Prediction generator initialization failed", failure);
         }
+    }
+
+    private static ClientTerrainSampler originalStages(ClientTerrainSampler sampler) {
+        try { return new PredictionOriginalStages(sampler); }
+        catch (RuntimeException | Error failure) { sampler.close(); throw failure; }
+    }
+
+    private static NoiseBasedChunkGenerator originalGenerator(JsonObject root, ClientWorldgenRegistries registries) {
+        if (!root.has("vss_generator")) throw new IllegalArgumentException("Original generator codec missing; use authoritative LOD");
+        var decoded = net.minecraft.world.level.chunk.ChunkGenerator.CODEC.parse(registries.ops(), root.get("vss_generator")).getOrThrow(false, message -> { throw new IllegalArgumentException(message); });
+        if (!(decoded instanceof NoiseBasedChunkGenerator noise)) throw new IllegalArgumentException("Original noise generator type changed");
+        if (!root.has("vss_original_generator_class") || !decoded.getClass().getName().equals(root.get("vss_original_generator_class").getAsString()))
+            throw new IllegalArgumentException("Generator codec did not preserve the original implementation");
+        return noise;
     }
 
     private static JsonObject parse(byte[] bytes) {

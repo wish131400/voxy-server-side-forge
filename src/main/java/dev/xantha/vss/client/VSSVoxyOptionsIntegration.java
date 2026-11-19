@@ -403,6 +403,29 @@ public final class VSSVoxyOptionsIntegration {
                     .build());
         }
 
+        var tierOption = OptionImpl.createBuilder(PredictionPerformanceProfile.class, clientStorage)
+                        .setName(Component.translatable("vss.voxy_options.performance_tier"))
+                        .setTooltip(Component.translatable("vss.voxy_options.performance_tier.tooltip"))
+                        .setControl(option -> new CyclingControl<>(option, PredictionPerformanceProfile.class,
+                                new Component[]{
+                                        formatTier(PredictionPerformanceProfile.LOW),
+                                        formatTier(PredictionPerformanceProfile.MEDIUM),
+                                        formatTier(PredictionPerformanceProfile.HIGH),
+                                        formatTier(PredictionPerformanceProfile.CUSTOM)}))
+                        .setBinding((config, value) -> config.performanceTier = value.configName(),
+                                config -> PredictionPerformanceProfile.fromName(config.performanceTier))
+                        .setImpact(OptionImpact.HIGH).build();
+        var threadOption = OptionImpl.createBuilder(int.class, clientStorage)
+                .setName(Component.translatable("vss.voxy_options.prediction_worker_threads"))
+                .setTooltip(Component.translatable("vss.voxy_options.prediction_worker_threads.tooltip"))
+                .setControl(option -> new SliderControl(option, 1, PredictionPerformanceProfile.maximumWorkers(), 1,
+                        value -> Component.translatable("vss.voxy_options.threads_of_max", value,
+                                PredictionPerformanceProfile.maximumWorkers())))
+                .setBinding((config, value) -> config.predictionWorkerThreads = value,
+                        config -> PredictionPerformanceProfile.workers(config, PredictionPerformanceProfile.maximumWorkers()))
+                .setImpact(OptionImpact.HIGH).build();
+        VSSPredictionThreadOptions.registerPair(tierOption, threadOption);
+
         groups.add(OptionGroup.createBuilder()
                 .add(OptionImpl.createBuilder(boolean.class, clientStorage)
                         .setName(Component.translatable("vss.voxy_options.prediction"))
@@ -416,21 +439,41 @@ public final class VSSVoxyOptionsIntegration {
                         .setControl(TickBoxControl::new)
                         .setBinding((config, value) -> config.enablePredictionLoading = value, config -> config.enablePredictionLoading)
                         .setImpact(OptionImpact.HIGH).build())
-                .add(OptionImpl.createBuilder(PredictionPerformanceProfile.class, clientStorage)
-                        .setName(Component.translatable("vss.voxy_options.performance_tier"))
-                        .setTooltip(Component.translatable("vss.voxy_options.performance_tier.tooltip"))
-                        .setControl(option -> new CyclingControl<>(option, PredictionPerformanceProfile.class,
-                                new Component[]{
-                                        Component.translatable("vss.voxy_options.tier_low"),
-                                        Component.translatable("vss.voxy_options.tier_medium"),
-                                        Component.translatable("vss.voxy_options.tier_high")}))
-                        .setBinding((config, value) -> config.performanceTier = value.configName(),
-                                config -> PredictionPerformanceProfile.fromName(config.performanceTier))
+                .add(tierOption)
+                .add(threadOption)
+                .add(OptionImpl.createBuilder(int.class, clientStorage)
+                        .setName(Component.translatable("vss.voxy_options.prediction_core_mode"))
+                        .setTooltip(Component.translatable("vss.voxy_options.prediction_core_mode.tooltip"))
+                        .setControl(option -> new SliderControl(option, 0, 3, 1, VSSVoxyOptionsIntegration::formatCoreMode))
+                        .setBinding((config, value) -> config.predictionCoreMode = coreMode(value).configName(),
+                                config -> dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.fromName(config.predictionCoreMode).ordinal())
+                        .setImpact(OptionImpact.HIGH).build())
+                .add(OptionImpl.createBuilder(int.class, clientStorage)
+                        .setName(Component.translatable("vss.voxy_options.prediction_reserved_cores"))
+                        .setTooltip(Component.translatable("vss.voxy_options.prediction_reserved_cores.tooltip"))
+                        .setControl(option -> new SliderControl(option, 0, PredictionPerformanceProfile.maximumWorkers(), 1, VSSVoxyOptionsIntegration::formatReservedCores))
+                        .setBinding((config, value) -> config.predictionReservedCores = value, config -> config.predictionReservedCores)
                         .setImpact(OptionImpact.HIGH).build())
                 .build());
 
         groups.add(OptionGroup.createBuilder()
 
+                .add(OptionImpl.createBuilder(boolean.class, clientStorage)
+                        .setName(Component.translatable("vss.voxy_options.prediction_decorations"))
+                        .setTooltip(Component.translatable("vss.voxy_options.prediction_decorations.tooltip"))
+                        .setControl(TickBoxControl::new)
+                        .setBinding((config, value) -> config.predictionDecorations = value, config -> config.predictionDecorations)
+                        .setImpact(OptionImpact.HIGH)
+                        .build())
+                .add(OptionImpl.createBuilder(int.class, clientStorage)
+                        .setName(Component.translatable("vss.voxy_options.prediction_decoration_distance"))
+                        .setTooltip(Component.translatable("vss.voxy_options.prediction_decoration_distance.tooltip"))
+                        .setControl(option -> new SliderControl(option, 0, VSSClientConfig.MAX_LOD_DISTANCE_CHUNKS,
+                                1, VSSVoxyOptionsIntegration::formatDecorationDistance))
+                        .setBinding((config, value) -> config.predictionDecorationDistanceChunks = value,
+                                config -> config.predictionDecorationDistanceChunks)
+                        .setImpact(OptionImpact.HIGH)
+                        .build())
                 .add(OptionImpl.createBuilder(boolean.class, clientStorage)
                         .setName(Component.translatable("vss.voxy_options.prediction_spyglass_loading"))
                         .setTooltip(Component.translatable("vss.voxy_options.prediction_spyglass_loading.tooltip"))
@@ -455,6 +498,40 @@ public final class VSSVoxyOptionsIntegration {
 
         return new OptionPage(Component.translatable("vss.voxy_options.prediction_title"), ImmutableList.copyOf(groups));
     }
+    private static dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode coreMode(int index) {
+         return dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.values()[Math.max(0, Math.min(3, index))];
+     }
+
+     private static Component formatCoreMode(int value) {
+         var mode = coreMode(value);
+         var info = dev.xantha.vss.client.prediction.PredictionCoreAffinity.diagnostics();
+         Component label = Component.translatable("vss.voxy_options.core_mode_" + mode.configName());
+        if (mode == dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.SYSTEM
+                && !Boolean.TRUE.equals(info.get("supported"))) return label;
+         if (mode != dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.SYSTEM
+                 && (!Boolean.TRUE.equals(info.get("supported"))
+                     || mode == dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.EFFICIENCY
+                         && !Boolean.TRUE.equals(info.get("hybrid"))))
+             return Component.translatable("vss.voxy_options.core_mode_unavailable", label);
+         return Component.translatable("vss.voxy_options.core_mode_topology", label,
+                 info.get("performanceCores"), info.get("efficiencyCores"));
+     }
+
+     private static Component formatReservedCores(int value) {
+         return Component.translatable("vss.voxy_options.reserved_cores", value);
+     }
+
+     private static Component formatTier(PredictionPerformanceProfile profile) {
+        Component name = Component.translatable("vss.voxy_options.tier_" + profile.configName());
+        return profile == PredictionPerformanceProfile.CUSTOM ? name
+                : Component.translatable("vss.voxy_options.tier_threads", name,
+                        profile.poolSize(PredictionPerformanceProfile.maximumWorkers()));
+    }
+
+    private static Component formatDecorationDistance(int value) {
+        return value == 0 ? Component.translatable("vss.voxy_options.decoration_distance_auto") : formatChunks(value);
+    }
+
     private static Component formatChunksAuto(int value) {
         return value == 0
                 ? Component.translatable("vss.voxy_options.auto")

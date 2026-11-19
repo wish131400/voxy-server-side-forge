@@ -65,7 +65,7 @@ class PredictionFarDecorationTest {
         boolean enabled=config.predictionFarDecorations;
         int radius=config.predictionExactDistanceBlocks;
         config.predictionFarDecorations=true;config.predictionExactDistanceBlocks=4096;
-        var sampler=org.mockito.Mockito.mock(RustTerrainSampler.class);
+        var sampler=org.mockito.Mockito.mock(RustTerrainSampler.class);org.mockito.Mockito.when(sampler.supportsFarDecorations()).thenReturn(true);
         org.mockito.Mockito.when(sampler.profile()).thenReturn(new dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile(
                 Level.OVERWORLD.location(),42,-64,384,"noise","minecraft:overworld",1));
         org.mockito.Mockito.when(sampler.decorationContext()).thenReturn(sampler);
@@ -129,7 +129,7 @@ class PredictionFarDecorationTest {
         var config=dev.xantha.vss.config.VSSClientConfig.CONFIG;
         boolean enabled=config.predictionFarDecorations;int radius=config.predictionExactDistanceBlocks,workers=config.predictionRefinementWorkers;
         config.predictionFarDecorations=true;config.predictionExactDistanceBlocks=4096;config.predictionRefinementWorkers=4;
-        var sampler=org.mockito.Mockito.mock(RustTerrainSampler.class);
+        var sampler=org.mockito.Mockito.mock(RustTerrainSampler.class);org.mockito.Mockito.when(sampler.supportsFarDecorations()).thenReturn(true);
         org.mockito.Mockito.when(sampler.profile()).thenReturn(new dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile(
                 Level.OVERWORLD.location(),42,-64,384,"noise","minecraft:overworld",1));
         org.mockito.Mockito.when(sampler.decorationContext()).thenReturn(sampler);
@@ -156,10 +156,10 @@ class PredictionFarDecorationTest {
             assertEquals(keys.get(1),queue.peekFirst(),"Uncovered far terrain gets templates before a nearer tile fills slow fallback");
             var priority=PredictionTileManager.class.getDeclaredMethod("workPriority",PredictionTileManager.PredictionTileKey.class,boolean.class);priority.setAccessible(true);
             assertTrue((int)priority.invoke(manager,keys.get(1),true)<(int)priority.invoke(manager,keys.get(0),true));
-            var reserve=PredictionTileManager.class.getDeclaredMethod("tryReserveBuildSlots",boolean.class,boolean.class);reserve.setAccessible(true);
-            for(int i=0;i<3;i++) {var slot=(AutoCloseable)reserve.invoke(manager,true,true);assertNotNull(slot);held.add(slot);}
-            assertNull(reserve.invoke(manager,true,true),"Fallback cannot occupy all surface workers");
-            var coverage=(AutoCloseable)reserve.invoke(manager,true,false);assertNotNull(coverage);held.add(coverage);
+            var reserve=PredictionTileManager.class.getDeclaredMethod("tryReserveBuildSlots",PredictionTileManager.PredictionTileKey.class,boolean.class,boolean.class);reserve.setAccessible(true);
+            for(int i=0;i<3;i++) {var slot=(AutoCloseable)reserve.invoke(manager,keys.get(0),true,true);assertNotNull(slot);held.add(slot);}
+            assertNull(reserve.invoke(manager,keys.get(0),true,true),"Fallback cannot occupy all surface workers");
+            var coverage=(AutoCloseable)reserve.invoke(manager,keys.get(1),true,false);assertNotNull(coverage);held.add(coverage);
             for(var slot:held) {slot.close();slot.close();}held.clear();
             assertEquals(0,((java.util.concurrent.atomic.AtomicInteger)field("activeFarCompletions").get(manager)).get());
             assertEquals(0,((java.util.concurrent.atomic.AtomicInteger)field("activeSurfaceBuilds").get(manager)).get());

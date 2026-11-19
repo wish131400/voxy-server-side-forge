@@ -1,5 +1,6 @@
 package dev.xantha.vss.networking.server.storage;
 
+import dev.xantha.vss.common.VSSConstants;
 import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.api.column.ColumnFilters;
 import dev.xantha.vss.common.processing.ColumnCoverage;
@@ -35,7 +36,7 @@ public final class PersistentColumnLodStore {
     private static final int REGION_SIZE = 32;
     private static final int REGION_SLOT_COUNT = REGION_SIZE * REGION_SIZE;
     private static final int REGION_BITMAP_LONGS = REGION_SLOT_COUNT / Long.SIZE;
-    private static final int MAX_COLUMN_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_COLUMN_BYTES = VSSConstants.MAX_COLUMN_BYTES;
     private static final int MAX_ENCODED_COLUMN_BYTES = MAX_COLUMN_BYTES + 65536;
     private static final int MIN_REGION_INDEX_CACHE_ENTRIES = 512;
     private static final int MAX_REGION_INDEX_CACHE_ENTRIES = 8192;
@@ -896,7 +897,7 @@ public final class PersistentColumnLodStore {
         int rawSize = in.readInt();
         int schemaVersion = in.readInt();
         int sectionCount = in.readInt();
-        if (sectionCount < 0 || sectionCount > 64) {
+        if (sectionCount < 0 || sectionCount > VSSConstants.MAX_COLUMN_SECTIONS) {
             return null;
         }
         int[] sectionYs = new int[sectionCount];

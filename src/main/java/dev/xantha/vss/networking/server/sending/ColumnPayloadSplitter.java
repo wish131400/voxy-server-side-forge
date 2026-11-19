@@ -1,5 +1,6 @@
 package dev.xantha.vss.networking.server.sending;
 
+import dev.xantha.vss.common.VSSConstants;
 import dev.xantha.vss.common.BandwidthProfile;
 import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.networking.payloads.VoxelColumnS2CPayload;
@@ -33,7 +34,8 @@ public final class ColumnPayloadSplitter {
                 1,
                 replacementSectionYs);
         int targetWireBytes = targetWireBytes(effectiveBandwidthBytesPerSecond);
-        if (normalized.estimatedWireBytes(networkCompressionEnabled) <= targetWireBytes) {
+        if (normalized.rawSectionBytesLength() <= VSSConstants.MAX_COLUMN_PART_BYTES
+                && normalized.estimatedWireBytes(networkCompressionEnabled) <= targetWireBytes) {
             return List.of(normalized);
         }
 
@@ -106,10 +108,14 @@ public final class ColumnPayloadSplitter {
         if (rawSections == null || rawSections.length == 0) {
             return ParsedSections.invalid();
         }
+        ParsedSections manifestParsed = readManifestSections(payload, rawSections);
+        if (manifestParsed.valid()) {
+            return manifestParsed;
+        }
         FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(rawSections));
         try {
             int sectionCount = buf.readVarInt();
-            if (sectionCount < 0 || sectionCount > 64) {
+            if (sectionCount < 0 || sectionCount > VSSConstants.MAX_COLUMN_SECTIONS) {
                 return ParsedSections.invalid();
             }
 
@@ -142,6 +148,38 @@ public final class ColumnPayloadSplitter {
             VSSLogger.debug("Failed to split oversized LOD column at "
                     + payload.chunkX() + "," + payload.chunkZ()
                     + ": " + e.getMessage());
+            return ParsedSections.invalid();
+        } finally {
+            buf.release();
+        }
+    }
+
+    private static ParsedSections readManifestSections(
+            VoxelColumnS2CPayload payload,
+            byte[] rawSections) {
+        int[] sectionYs = payload.encodedSectionYs();
+        int[] sectionLengths = payload.encodedSectionLengths();
+        if (sectionYs.length == 0 || sectionYs.length != sectionLengths.length) {
+            return ParsedSections.invalid();
+        }
+        FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(rawSections));
+        try {
+            int sectionCount = buf.readVarInt();
+            if (sectionCount != sectionYs.length) {
+                return ParsedSections.invalid();
+            }
+            ArrayList<SerializedSection> sections = new ArrayList<>(sectionCount);
+            for (int i = 0; i < sectionCount; i++) {
+                int length = sectionLengths[i];
+                if (length <= 0 || length > buf.readableBytes()) {
+                    return ParsedSections.invalid();
+                }
+                byte[] bytes = new byte[length];
+                buf.readBytes(bytes);
+                sections.add(new SerializedSection(sectionYs[i], bytes));
+            }
+            return buf.isReadable() ? ParsedSections.invalid() : new ParsedSections(sections, true);
+        } catch (Exception ignored) {
             return ParsedSections.invalid();
         } finally {
             buf.release();

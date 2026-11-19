@@ -13,9 +13,14 @@ final class PredictionEndSpikes {
     private PredictionEndSpikes() { }
 
     static void place(PredictionDecorationLevel level, RandomSource random, SpikeConfiguration config, BlockPos origin) {
+        boolean betterEnd = PredictionBetterEndIsland.available(level.predictionContext().structureTemplates());
         List<SpikeFeature.EndSpike> spikes = config.getSpikes().isEmpty() ? SpikeFeature.getSpikesForLevel(level) : config.getSpikes();
         for (var spike : spikes) {
             if (!spike.isCenterWithinChunk(origin)) continue;
+            if (betterEnd) {
+                PredictionBetterEndIsland.place(level, random, spike);
+                continue;
+            }
             int radius = spike.getRadius(), cx = spike.getCenterX(), cz = spike.getCenterZ(), height = spike.getHeight();
             for (var pos : BlockPos.betweenClosed(new BlockPos(cx-radius,level.getMinBuildHeight(),cz-radius),
                     new BlockPos(cx+radius,height+10,cz+radius))) {

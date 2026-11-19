@@ -41,17 +41,20 @@ impl World {
             Ok((name, self.biomes.get(name).ok_or("missing interior biome")?))
         };
         let mut heights = [column.top; 4];
-        for (i, (xx, zz)) in [
-            (x, (z - 1).max(z & !15)),
-            (x, (z + 1).min((z & !15) + 15)),
-            ((x - 1).max(x & !15), z),
-            ((x + 1).min((x & !15) + 15), z),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if (xx, zz) != key {
-                heights[i] = job.surface_top(xx, zz).map_or(t.min_y, |(y, _)| y + 1);
+        // Packs without a steep condition never read the neighbour top heights.
+        if self.surface.uses_steep {
+            for (i, (xx, zz)) in [
+                (x, (z - 1).max(z & !15)),
+                (x, (z + 1).min((z & !15) + 15)),
+                ((x - 1).max(x & !15), z),
+                ((x + 1).min((x & !15) + 15), z),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if (xx, zz) != key {
+                    heights[i] = job.surface_top(xx, zz).map_or(t.min_y, |(y, _)| y + 1);
+                }
             }
         }
         self.surface.apply_retained(

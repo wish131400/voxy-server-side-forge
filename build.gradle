@@ -34,6 +34,7 @@ println "Java: ${System.getProperty 'java.version'}, JVM: ${System.getProperty '
 minecraft {
     mappings channel: mapping_channel, version: mapping_version
     copyIdeResources = true
+    accessTransformer = file('src/main/resources/META-INF/accesstransformer.cfg')
 
     runs {
         configureEach {
@@ -68,6 +69,7 @@ sourceSets {
         resources {
             setSrcDirs(['src/main/resources'])
             include 'META-INF/mods.toml'
+            include 'META-INF/accesstransformer.cfg'
             include 'META-INF/vss-natives/**'
             include 'META-INF/vss-native-build.json'
             include 'META-INF/THIRD_PARTY_LICENSES.md'

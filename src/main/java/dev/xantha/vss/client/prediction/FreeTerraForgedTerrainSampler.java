@@ -10,9 +10,11 @@ import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionPro
 
 /** Ensures density and biome queries can see FreeTerraForged's filtered tiles. */
 final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implements AutoCloseable {
+    @Override boolean supportsFarDecorations() { return !interiorTerrain(); }
     private final FreeTerraForgedCells cells;
     private final AutoCloseable runtimeOwner;
     private final FreeTerraForgedWater water;
+    private final FreeTerraForgedSurfaceRules previewRules;
     private final FreeTerraForgedSamples exactSamples = new FreeTerraForgedSamples(32768);
     private final FreeTerraForgedSamples previewSamples = new FreeTerraForgedSamples(8192);
     private volatile FreeTerraForgedExterior exterior;
@@ -30,11 +32,14 @@ final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implement
         super(profile.seed(), profile, generator, randomState, heights,
                 generator.generatorSettings().value().seaLevel(), registries, clientRegistries);
         try {
-            var api = new FreeTerraForgedCompat.Api(getClass().getClassLoader());
+            var api = new FreeTerraForgedCompat.Api(randomState.getClass().getClassLoader(),
+                    FreeTerraForgedCompat.variant(randomState));
             Object context = api.context.invoke(randomState);
             cells = context == null ? null : new FreeTerraForgedCells(context);
             this.runtimeOwner = runtimeOwner;
             water = context == null ? null : new FreeTerraForgedWater(context);
+            previewRules = context != null && api.variant == dev.xantha.vss.common.worldgen.FreeTerraForgedVariant.ULTRA
+                    ? new FreeTerraForgedSurfaceRules(context) : null;
             dev.xantha.vss.common.VSSLogger.info("VSS FreeTerraForged adapter ready: dimension="
                     + profile.dimension() + ", filteredTerrain=" + (cells != null)
                     + ", storage=" + (cells == null ? "inactive" : cells.tiled() ? "tile" : "chunk"));
@@ -81,32 +86,46 @@ final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implement
         return sampleSurface(x, z);
     }
 
+    @Override ClientColumnSample sampleDisplay(int x, int z) { return samplePreview(x, z); }
+
     @Override public ClientColumnSample sampleSurface(int x, int z) {
         return exactSamples.get(x, z, () -> FreeTerraForgedDensity.coarse(false, () -> super.sampleSurface(x, z)));
     }
 
+    @Override int previewSurfaceY(int x, int z) {
+        // Density and biome preview work run in coarse mode, but their geometry must
+        // use the same filtered cells as exact terrain (including opaque compiled routers).
+        return FreeTerraForgedDensity.coarse(false, () -> {
+            prepare(x, z);
+            return super.previewSurfaceY(x, z);
+        });
+    }
+
     @Override public ClientColumnSample samplePreview(int x, int z) {
-        return previewSamples.get(x, z, () -> FreeTerraForgedDensity.coarse(true, () -> super.samplePreview(x,z)));
+        return previewSamples.get(x, z, () -> FreeTerraForgedDensity.coarse(true, () -> previewRules == null
+                ? super.samplePreview(x,z) : previewRules.preview(() -> super.samplePreview(x,z))));
     }
 
     @Override boolean supportsLodGrid() { return true; }
 
+    @Override boolean sampleLodGridRequest(int x, int z, int step, int size, ClientColumnSample[] target,
+                                          boolean preview, java.util.function.BooleanSupplier valid) {
+        sampleLodGrid(x, z, step, size, size, target, 0, size, preview, valid);
+        return true;
+    }
+
     @Override boolean sampleLodGrid(int x, int z, int step, int width, int height,
             ClientColumnSample[] target, int offset, int stride, boolean preview) {
-        // Finish a filtered FTF region before visiting the next. Existing/captured grid entries keep their authority.
-        var regions = new java.util.LinkedHashMap<Long, java.util.List<Integer>>();
-        for (int dz = 0; dz < height; dz++) for (int dx = 0; dx < width; dx++) {
-            if (target[offset + dz * stride + dx] != null) continue;
-            int bx = x + dx * step, bz = z + dz * step;
-            long region = (long) Math.floorDiv(bx, 64) << 32 | Math.floorDiv(bz, 64) & 0xffffffffL;
-            regions.computeIfAbsent(region, ignored -> new java.util.ArrayList<>()).add(dz * width + dx);
-        }
-        for (var points : regions.values()) for (int point : points) {
-            int dx = point % width, dz = point / width;
-            target[offset + dz * stride + dx] = preview ? samplePreview(x + dx * step, z + dz * step)
-                    : sampleForLod(x + dx * step, z + dz * step, step);
-        }
-        return true;
+        return sampleLodGrid(x, z, step, width, height, target, offset, stride, preview, () -> true);
+    }
+
+    boolean sampleLodGrid(int x, int z, int step, int width, int height,
+            ClientColumnSample[] target, int offset, int stride, boolean preview,
+            java.util.function.BooleanSupplier valid) {
+        return FreeTerraForgedGrid.sample(x, z, step, width, height, target, offset, stride, () -> {
+            if (closed || Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+            return valid.getAsBoolean();
+        }, preview ? this::samplePreview : this::sampleSurface);
     }
 
     @Override int surfaceColorForLod(int x,int y,int z,boolean preview) {
