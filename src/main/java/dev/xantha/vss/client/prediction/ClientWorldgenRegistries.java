@@ -113,7 +113,7 @@ final class ClientWorldgenRegistries {
         for (var data : codecs) extraCodecs.put(data.key().location().toString(), data);
         for (var entry : extra.entrySet()) {
             var data = extraCodecs.get(entry.getKey());
-            if (data == null || data.key().location().getNamespace().equals("minecraft")) {
+            if (data == null || !dev.xantha.vss.common.worldgen.WorldgenRegistryDependencies.snapshotAsExtra(data.key())) {
                 throw new IllegalStateException("Missing client worldgen registry codec: " + entry.getKey());
             }
             registries.declareExtra(data);

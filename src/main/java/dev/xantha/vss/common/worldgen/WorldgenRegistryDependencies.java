@@ -25,7 +25,7 @@ public final class WorldgenRegistryDependencies implements RegistryOps.RegistryI
     public WorldgenRegistryDependencies(RegistryAccess access, List<RegistryDataLoader.RegistryData<?>> codecs) {
         this.access = access;
         for (var data : codecs) {
-            if (!data.key().location().getNamespace().equals("minecraft")) catalog.put(data.key(), data);
+            if (snapshotAsExtra(data.key())) catalog.put(data.key(), data);
         }
         ops = RegistryOps.create(JsonOps.INSTANCE, this);
         // Lithostitched's structure mixins look this up at generation time;
@@ -33,6 +33,12 @@ public final class WorldgenRegistryDependencies implements RegistryOps.RegistryI
         var templates = ResourceKey.createRegistryKey(
                 net.minecraft.resources.ResourceLocation.parse("lithostitched:template_list"));
         if (catalog.containsKey(templates) && access.registry(templates).isPresent()) requested.add(templates);
+    }
+
+    /** A custom generator codec can obtain its noise settings through a registry getter. */
+    public static boolean snapshotAsExtra(ResourceKey<? extends Registry<?>> key) {
+        return key.equals(net.minecraft.core.registries.Registries.NOISE_SETTINGS)
+                || !key.location().getNamespace().equals("minecraft");
     }
 
     public RegistryOps<JsonElement> ops() { return ops; }

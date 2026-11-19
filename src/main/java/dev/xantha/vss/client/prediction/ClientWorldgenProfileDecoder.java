@@ -336,16 +336,19 @@ final class ClientWorldgenProfileDecoder {
         boolean freeTerraForged = generatorRoot.has("vss_freeterraforged")
                 && generatorRoot.get("vss_freeterraforged").getAsBoolean();
         boolean epochBased = generatorRoot.has(FreeTerraForgedRuntime.FIELD);
+        var original = generatorRoot.has("vss_original_stages") ? originalGenerator(generatorRoot, registries) : null;
         NoiseBasedChunkGenerator generator;
         try {
-            generator = generatorRoot.has("vss_original_stages") ? originalGenerator(generatorRoot, registries)
+            generator = original instanceof NoiseBasedChunkGenerator noise ? noise
+                    : original != null ? dev.xantha.vss.common.worldgen.LegacyTwilightTerrain.noiseDelegate(original)
                     : epochBased ? FreeTerraForgedRuntime.generator(
                     ClientWorldgenProfileDecoder.class.getClassLoader(), biomeSource, Holder.direct(settings))
                     : new NoiseBasedChunkGenerator(biomeSource, Holder.direct(settings));
         } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("FreeTerraForged runtime generator unavailable", failure);
         }
-        AutoCloseable owner = (Object) generator instanceof AutoCloseable closeable ? closeable : null;
+        if (generator == null) throw new IllegalArgumentException("Unsupported original terrain generator");
+        AutoCloseable owner = (original == null ? generator : original) instanceof AutoCloseable closeable ? closeable : null;
         try {
             RandomState randomState = FreeTerraForgedCompat.create(freeTerraForged && !epochBased,
                     profile.levelKey().equals(Level.OVERWORLD), registries.access(),
@@ -360,6 +363,12 @@ final class ClientWorldgenProfileDecoder {
                         profile.dimension(), profile.seed(), registries.access(), type);
                 FreeTerraForgedRuntime.initialize(generator, epoch, randomState);
             }
+            if (generatorRoot.has("vss_original_stages")
+                    && generator.getClass().getName().startsWith("com.legacy.blue_skies.world.")) {
+                // Blue Skies seeds its terrain and biome provider while creating the structure state.
+                generator.createState(registries.access().registryOrThrow(net.minecraft.core.registries.Registries.STRUCTURE_SET)
+                        .asLookup(), randomState, profile.seed());
+            }
             LevelHeightAccessor profileHeights = LevelHeightAccessor.create(profile.minY(), profile.height());
             NoiseSettings noiseSettings = settings.noiseSettings().clampToHeightAccessor(profileHeights);
             LevelHeightAccessor heights = LevelHeightAccessor.create(
@@ -371,7 +380,7 @@ final class ClientWorldgenProfileDecoder {
             sampler.bindDimensionType(generatorRoot);
             // Epic Terrain uses height-dependent cache_2d nodes. Its surface needs
             // NoiseChunk's evaluation order, including when no native library loads.
-            return generatorRoot.has("vss_original_stages") ? originalStages(sampler)
+            return original != null ? originalStages(sampler, original)
                 : registries.hasDensityNamespace("etn") ? new MinecraftColumnTerrainSampler(sampler) : sampler;
         } catch (ReflectiveOperationException | RuntimeException | Error failure) {
             if (owner != null) try { owner.close(); }
@@ -382,18 +391,18 @@ final class ClientWorldgenProfileDecoder {
         }
     }
 
-    private static ClientTerrainSampler originalStages(ClientTerrainSampler sampler) {
-        try { return new PredictionOriginalStages(sampler); }
+    private static ClientTerrainSampler originalStages(ClientTerrainSampler sampler,
+            net.minecraft.world.level.chunk.ChunkGenerator original) {
+        try { return new PredictionOriginalStages(sampler, original); }
         catch (RuntimeException | Error failure) { sampler.close(); throw failure; }
     }
 
-    private static NoiseBasedChunkGenerator originalGenerator(JsonObject root, ClientWorldgenRegistries registries) {
+    private static net.minecraft.world.level.chunk.ChunkGenerator originalGenerator(JsonObject root, ClientWorldgenRegistries registries) {
         if (!root.has("vss_generator")) throw new IllegalArgumentException("Original generator codec missing; use authoritative LOD");
         var decoded = net.minecraft.world.level.chunk.ChunkGenerator.CODEC.parse(registries.ops(), root.get("vss_generator")).getOrThrow(false, message -> { throw new IllegalArgumentException(message); });
-        if (!(decoded instanceof NoiseBasedChunkGenerator noise)) throw new IllegalArgumentException("Original noise generator type changed");
         if (!root.has("vss_original_generator_class") || !decoded.getClass().getName().equals(root.get("vss_original_generator_class").getAsString()))
             throw new IllegalArgumentException("Generator codec did not preserve the original implementation");
-        return noise;
+        return decoded;
     }
 
     private static JsonObject parse(byte[] bytes) {

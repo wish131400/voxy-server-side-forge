@@ -19,6 +19,7 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -33,7 +34,8 @@ import net.minecraft.world.level.levelgen.structure.StructureStart;
 final class PredictionOriginalStages extends ClientTerrainSampler {
     private final ClientTerrainSampler source;
     private final LevelHeightAccessor heights;
-    private final GeneratorStageCapabilities capabilities;
+    private final ChunkGenerator terrainGenerator;
+    private final boolean columnsOnly, sparsePreview;
     private final Method noise, surface;
     private final StructureManager structures;
     // Unknown generators may own mutable caches. Serialize this bounded context rather
@@ -43,12 +45,21 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
     private RuntimeException terrainFailure;
 
     PredictionOriginalStages(ClientTerrainSampler source) {
+        this(source, source.generatorContext());
+    }
+
+    PredictionOriginalStages(ClientTerrainSampler source, ChunkGenerator terrainGenerator) {
         super(source, null);
         this.source = source;
+        this.terrainGenerator = terrainGenerator;
         heights = LevelHeightAccessor.create(profile().minY(), profile().height());
-        capabilities = GeneratorStageCapabilities.inspect(generatorContext().getClass());
+        var capabilities = GeneratorStageCapabilities.inspect(generatorContext().getClass());
         if (!capabilities.isolated()) throw new IllegalArgumentException("Generator requires a world/region stage context");
-        noise = Arrays.stream(NoiseBasedChunkGenerator.class.getMethods()).filter(m ->
+        columnsOnly = terrainGenerator == generatorContext() && capabilities.columns() && !capabilities.terrain();
+        // These generators expose their base terrain directly through the column API.
+        sparsePreview = terrainGenerator != generatorContext()
+                || terrainGenerator.getClass().getName().startsWith("com.legacy.blue_skies.world.");
+        noise = Arrays.stream(ChunkGenerator.class.getMethods()).filter(m ->
                 CompletableFuture.class.isAssignableFrom(m.getReturnType())
                 && Arrays.asList(m.getParameterTypes()).contains(ChunkAccess.class)
                 && (m.getParameterTypes()[0] == Blender.class || m.getParameterTypes()[0] == Executor.class
@@ -83,7 +94,7 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
         ProtoChunk terrain = empty(pos);
         try {
             terrain.fillBiomesFromNoise(biomeSourceContext(), randomStateContext().sampler());
-            if (capabilities.columns() && !capabilities.terrain()) {
+            if (columnsOnly) {
                 for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
                     active();
                     int xx = pos.getMinBlockX() + dx, zz = pos.getMinBlockZ() + dz;
@@ -92,7 +103,7 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
                         terrain.setBlockState(new BlockPos(xx, y, zz), column.getBlock(y), false);
                 }
             } else {
-                Object result = invoke(noise, terrain);
+                Object result = invoke(terrainGenerator, noise, terrain);
                 Object generated;
                 try { generated = ((CompletableFuture<?>) result).join(); }
                 catch (java.util.concurrent.CompletionException failure) {
@@ -123,7 +134,7 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
                 }
             }
             candidate.fillBiomesFromNoise(biomeSourceContext(), randomStateContext().sampler());
-            try { invoke(surface, candidate); active(); completed = candidate; }
+            try { invoke(generatorContext(), surface, candidate); active(); completed = candidate; }
             catch (CancellationException cancelled) { throw cancelled; }
             catch (RuntimeException failure) {
                 surfaceFailed = true;
@@ -136,7 +147,7 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
         return completed;
     }
 
-    private Object invoke(Method method, ProtoChunk chunk) {
+    private Object invoke(ChunkGenerator generator, Method method, ProtoChunk chunk) {
         Object[] args = new Object[method.getParameterCount()];
         for (int i = 0; i < args.length; i++) {
             Class<?> type = method.getParameterTypes()[i];
@@ -145,12 +156,12 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
             else if (type == RandomState.class) args[i] = randomStateContext();
             else if (type == StructureManager.class) args[i] = structures;
             else if (type == ChunkAccess.class) args[i] = chunk;
-            else if (type == WorldGenerationContext.class) args[i] = new WorldGenerationContext(generatorContext(), heights);
+            else if (type == WorldGenerationContext.class) args[i] = new WorldGenerationContext(generator, heights);
             else if (type == BiomeManager.class) args[i] = new BiomeManager(this::noiseBiome, BiomeManager.obfuscateSeed(profile().seed()));
             else if (type == net.minecraft.core.Registry.class) args[i] = decorationAccess().registryOrThrow(Registries.BIOME);
             else throw new IllegalArgumentException("Unsupported original stage parameter: " + type.getName());
         }
-        try { return method.invoke(generatorContext(), args); }
+        try { return method.invoke(generator, args); }
         catch (InvocationTargetException failure) {
             Throwable cause = failure.getCause();
             if (cause instanceof RuntimeException runtime) throw runtime;
@@ -160,7 +171,10 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
     }
 
     @Override public ClientColumnSample sample(int x, int z) {
-        var column = volume(x, z);
+        return sampleVolume(x, z, volume(x, z));
+    }
+
+    private ClientColumnSample sampleVolume(int x, int z, PredictionColumnVolume column) {
         var sample = column.asSample();
         if (column.size() == 0) return new ClientColumnSample(profile().minY(),profile().minY(),-1,
                 ClientColumnSample.NO_BLOCK,0,0,0,0,0,ClientColumnSample.FLAG_NO_SURFACE,0,
@@ -180,9 +194,13 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
     private PredictionColumnVolume volume(int x, int z) {
         ProtoChunk chunk = chunk(x, z);
         var cursor = new BlockPos.MutableBlockPos();
+        return volume(y -> chunk.getBlockState(cursor.set(x, y, z)));
+    }
+
+    private PredictionColumnVolume volume(java.util.function.IntFunction<net.minecraft.world.level.block.state.BlockState> states) {
         var registry = BuiltInRegistries.BLOCK;
         return PredictionColumnVolume.sample(profile().minY(), profile().height(), y -> {
-            var state = chunk.getBlockState(cursor.set(x, y, z));
+            var state = states.apply(y);
             return state.isAir() ? -1 : registry.getId(state.getBlock());
         }, id -> {
             var state = registry.byId(id).defaultBlockState();
@@ -190,9 +208,16 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
         });
     }
     @Override public ClientColumnSample sampleSurface(int x, int z) { return sample(x, z); }
-    @Override public ClientColumnSample samplePreview(int x, int z) { return sample(x, z); }
-    @Override public ClientColumnSample samplePreview(int x, int z, int step) { return sample(x, z); }
-    @Override int previewSurfaceY(int x, int z) { return surfaceY(x, z); }
+    @Override public ClientColumnSample samplePreview(int x, int z) { return samplePreview(x, z, 1); }
+    @Override public ClientColumnSample samplePreview(int x, int z, int step) {
+        return sparsePreview ? previewColumn(x, z) : sample(x, z);
+    }
+    private synchronized ClientColumnSample previewColumn(int x, int z) {
+        active();
+        var column = terrainGenerator.getBaseColumn(x, z, heights, randomStateContext());
+        return sampleVolume(x, z, volume(column::getBlock));
+    }
+    @Override int previewSurfaceY(int x, int z) { return samplePreview(x, z).surfaceY(); }
     @Override public int surfaceY(int x, int z) { return sample(x, z).surfaceY(); }
     @Override public int groundY(int x, int z) { return surfaceY(x, z); }
     @Override PredictionColumnVolume exteriorColumn(int x, int z) { return volume(x, z); }
@@ -208,7 +233,7 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
         return occupied;
     }
     @Override synchronized public void close() { if (closed) return; closed = true; chunks.clear(); source.close();
-        if ((Object) generatorContext() instanceof AutoCloseable owner) try { owner.close(); }
+        if (terrainGenerator instanceof AutoCloseable owner) try { owner.close(); }
         catch (Exception failure) { dev.xantha.vss.common.VSSLogger.warn("VSS original generator cleanup failed",failure); }
     }
 }

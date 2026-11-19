@@ -143,9 +143,9 @@ final class WorldgenCodecSnapshot {
         var extension = TerrainSnapshots.capture(new TerrainSnapshotContext(generator, access, dependencies));
         if (extension.isPresent() && extension.get().plan().kind() == TerrainPredictionPlan.Kind.NOISE_GRAPH)
             return encodeOtherGenerator(generator, access, dependencies, extension);
-        if (!(generator instanceof NoiseBasedChunkGenerator noise)) {
-            return encodeOtherGenerator(generator, access, dependencies, extension);
-        }
+        var noise = generator instanceof NoiseBasedChunkGenerator direct ? direct
+                : dev.xantha.vss.common.worldgen.LegacyTwilightTerrain.noiseDelegate(generator);
+        if (noise == null) return encodeOtherGenerator(generator, access, dependencies, extension);
         try {
             return encodeNoiseGenerator(generator, noise, access, references, dependencies, terrablenderRegionType, extension);
         } catch (java.util.concurrent.CancellationException cancelled) {
@@ -162,6 +162,7 @@ final class WorldgenCodecSnapshot {
             String terrablenderRegionType, java.util.Optional<dev.xantha.vss.api.worldgen.TerrainSnapshot> extension) {
         boolean freeTerraRuntime = FreeTerraForgedRuntime.supports(generator);
         var stages = dev.xantha.vss.common.worldgen.GeneratorStageCapabilities.inspect(generator.getClass());
+        boolean twilightWrapper = generator != noise;
         boolean inheritedNoise = freeTerraRuntime || stages.isolated() && !stages.originalStages();
         RegistryOps<JsonElement> ops = dependencies.ops();
         JsonObject root = new JsonObject();
@@ -171,7 +172,7 @@ final class WorldgenCodecSnapshot {
                 .encodeStart(ops, settings)
                 .getOrThrow(false, message -> { throw new IllegalArgumentException(message); }).getAsJsonObject();
         root.add("settings", requiresAppliedDensityGraph() ? references.settings(encodedSettings) : encodedSettings);
-        if (!freeTerraRuntime && !stages.isolated()) {
+        if (!freeTerraRuntime && !twilightWrapper && !stages.isolated()) {
             root.addProperty("vss_unsupported_reason", "Generator requires an initialized world/region stage: "
                     + generator.getClass().getName());
         } else if (!inheritedNoise) {
@@ -580,6 +581,7 @@ final class WorldgenCodecSnapshot {
         JsonObject placement = set.getAsJsonObject("placement");
         if (!placement.has("exclusion_zone")) return null;
         JsonElement other = placement.getAsJsonObject("exclusion_zone").get("other_set");
+        if (other == null || other.isJsonNull()) return null;
         if (other.isJsonPrimitive() && other.getAsJsonPrimitive().isString()
                 && !sets.has(other.getAsString())) return "structure set " + other.getAsString();
         return other.isJsonObject() ? missingStructureDependency(other.getAsJsonObject(), structures, sets) : null;
