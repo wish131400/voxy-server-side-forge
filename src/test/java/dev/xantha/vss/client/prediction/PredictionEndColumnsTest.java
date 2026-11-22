@@ -62,8 +62,13 @@ class PredictionEndColumnsTest {
                 var field = PredictionTileManager.class.getDeclaredField("surfaceSettings"); field.setAccessible(true);
                 assertEquals(repairedSettings, field.getInt(manager), "Final voxel reads must use the new End identity too");
             }
-            var affected = PredictionDiskCache.affected(it.unimi.dsi.fastutil.longs.LongSets.singleton(0));
-            assertTrue(affected.contains(PredictionDiskCache.Key.surface(0, 0, repairedSettings | 28)));
+            var repairedKey = PredictionDiskCache.Key.surface(0, 0, repairedSettings | 28);
+            try (var lease = disk.lease(repairedKey)) {
+                assertTrue(disk.writeSurface(lease, Map.of(), true));
+                assertNotNull(disk.readSurface(lease));
+            }
+            disk.invalidateChunk(0, 0);
+            try (var lease = disk.lease(repairedKey)) { assertNull(disk.readSurface(lease)); }
         }
     }
 
@@ -191,10 +196,10 @@ class PredictionEndColumnsTest {
         try(var manager=new PredictionTileManager(Level.END,sampler,
                 new PredictionMemoryBudget(256L*PredictionMemoryBudget.MIB,0,()->Long.MAX_VALUE,System::nanoTime,1),null)) {
             var method=PredictionTileManager.class.getDeclaredMethod("sampleGridFast",int.class,int.class,int.class,
-                    int.class,ClientColumnSample[].class,boolean.class,boolean.class,java.util.function.BooleanSupplier.class);
+                    int.class,ClientColumnSample[].class,boolean.class,boolean.class,boolean.class,java.util.function.BooleanSupplier.class);
             method.setAccessible(true);
             var samples=new ClientColumnSample[9];
-            method.invoke(manager,0,0,32,3,samples,true,false,(java.util.function.BooleanSupplier)()->true);
+            method.invoke(manager,0,0,32,3,samples,true,false,false,(java.util.function.BooleanSupplier)()->true);
             assertEquals(9,fullCalls.get());for(var sample:samples)assertNotNull(sample.volume());
             assertEquals(0,PredictionExteriorColumns.enrich(samples,3,32,0,0,sampler,()->true));
             assertEquals(9,fullCalls.get());

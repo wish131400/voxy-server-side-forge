@@ -1,20 +1,14 @@
 {
   "schema": 1,
-  "commit": "6277c1829b7cae3fe8afd44e8d261adbbdb78560",
+  "commit": "14a3c75b4297f317e258fd71b486be0ac496fd59",
   "workingTreeModified": true,
   "buildKind": "local-cross",
-  "sourceSha256": "f909bbadec36de94ac07273e7ce1519cd2f2f4a6fdde3c12c6a911ff5cca4b64",
+  "sourceSha256": "54a206b46ca3e9ec666dd7674543edc6d9b2e8040fc48be7738954f19a7a6668",
   "libraries": {
-    "windows-x86_64/vss_native_core.dll": "f7c431c88ea5ad4b1e4b53b491ac3f38eda88201e7cb0cd7d5a57bff3742f2fa",
-    "linux-x86_64/libvss_native_core.so": "71702b1941af34319672ef37bb9c6905c7671fe0dbdb2bcd2a905ba0a5eb50fb",
-    "linux-aarch64/libvss_native_core.so": "72e5a874f24817717094ad43638e464c156a8b3f5b4f615e1c80ed01dadbe188",
-    "macos-x86_64/libvss_native_core.dylib": "aef9d6e0f18469ae817f45c1c747f0bfe22a3c0ae7186d5799124a1e9d9695c6",
-    "macos-aarch64/libvss_native_core.dylib": "672fdf93882f352322395d3fa0820e221b36b48e55750b2ce1ac99a87c13112f"
-  },
-  "validation": {
-    "buildId": "worldgen-followup-20261118",
-    "executedPlatform": "windows-x86_64",
-    "regressionScope": "Interior terrain skips neighbor height scans when surface rules do not read steepness.",
-    "otherPlatforms": "Cross-compiled Linux and macOS libraries."
+    "windows-x86_64/vss_native_core.dll": "74e7ccc5a70f00a43f1e53754ca366b9dde1d9ef7de346e2b4408bd6f40c484b",
+    "linux-x86_64/libvss_native_core.so": "a95d38570a93136a32f561893e6a5fa6ab8fb9fbd1d9b1db867a98d135a9e713",
+    "linux-aarch64/libvss_native_core.so": "fe1fbaee1004331ff6be0820b1ab448650f7c8cb276e8a72efb47a4b4aeb29fa",
+    "macos-x86_64/libvss_native_core.dylib": "3504cc092411f732d508afbe7f7ffc808f9c23d8fac32163675f5771c54e467f",
+    "macos-aarch64/libvss_native_core.dylib": "ad57d59aa27bc909fa11b0c61a0acff612bff5791703e23607c0081a66e08b89"
   }
 }
