@@ -1,5 +1,8 @@
 allprojects {
     tasks.withType(Test).configureEach {
+        if (providers.gradleProperty('vssRoadweaverJar').isPresent()) {
+            systemProperty 'vss.roadweaverJar', providers.gradleProperty('vssRoadweaverJar').get()
+        }
         if (providers.gradleProperty('vssFabricBiomeJar').isPresent()) {
             systemProperty 'vss.fabricBiomeJar', providers.gradleProperty('vssFabricBiomeJar').get()
         }
