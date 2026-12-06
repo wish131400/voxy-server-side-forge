@@ -10,6 +10,22 @@ final class FreeTerraForgedCells implements AutoCloseable {
     private final Object context, cache;
     private final MethodHandle provide, lookup;
     private final boolean tiled;
+    private final java.util.concurrent.atomic.LongAdder storageReads = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder storageNanos = new java.util.concurrent.atomic.LongAdder();
+
+    java.util.Map<String, Long> performanceSnapshot() {
+        return java.util.Map.of("requests", storageReads.sum(), "nanos", storageNanos.sum());
+    }
+
+    private Object readStorage(int x, int z) throws Throwable {
+        if (!PredictionPerformanceMonitor.active()) return (Object) provide.invokeExact(x >> 4, z >> 4);
+        long started = System.nanoTime();
+        try { return (Object) provide.invokeExact(x >> 4, z >> 4); }
+        finally {
+            storageReads.increment();
+            storageNanos.add(System.nanoTime() - started);
+        }
+    }
 
     FreeTerraForgedCells(Object context) throws ReflectiveOperationException {
         this.context = context;
@@ -35,7 +51,7 @@ final class FreeTerraForgedCells implements AutoCloseable {
 
     Object cellAt(int x, int z) {
         try {
-            Object storage = (Object) provide.invokeExact(x >> 4, z >> 4);
+            Object storage = readStorage(x, z);
             return (Object) lookup.invokeExact(storage, tiled ? x : x & 15, tiled ? z : z & 15);
         } catch (RuntimeException | Error failure) { throw failure; }
         catch (Throwable failure) { throw new IllegalStateException("FreeTerraForged filtered cell query failed", failure); }

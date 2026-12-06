@@ -14,6 +14,7 @@ final class FreeTerraForgedSamples implements AutoCloseable {
     private final LinkedHashMap<Long, ClientColumnSample> answers = new LinkedHashMap<>(256, .75f, true);
     private final ConcurrentHashMap<Long, CompletableFuture<ClientColumnSample>> pending = new ConcurrentHashMap<>();
     private final LongAdder hits = new LongAdder(), loads = new LongAdder(), waits = new LongAdder();
+    private final LongAdder loadNanos = new LongAdder(), waitNanos = new LongAdder();
     private boolean closed;
 
     FreeTerraForgedSamples(int capacity) { this.capacity = capacity; }
@@ -29,18 +30,23 @@ final class FreeTerraForgedSamples implements AutoCloseable {
         var previous = pending.putIfAbsent(key, future);
         if (previous != null) {
             waits.increment();
+            long started = System.nanoTime();
             try { return previous.join(); }
             catch (CompletionException failure) {
                 if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
                 if (failure.getCause() instanceof Error error) throw error;
                 throw failure;
-            }
+            } finally { waitNanos.add(System.nanoTime() - started); }
         }
         try {
             // An answer may have been published between the first lookup and becoming the owner.
             ClientColumnSample result;
             synchronized (answers) { check(); result = answers.get(key); }
-            if (result == null) { result = query.get(); loads.increment(); }
+            if (result == null) {
+                long started = System.nanoTime();
+                try { result = query.get(); loads.increment(); }
+                finally { loadNanos.add(System.nanoTime() - started); }
+            } else hits.increment();
             synchronized (answers) {
                 check(); answers.put(key, result);
                 while (answers.size() > capacity) answers.remove(answers.keySet().iterator().next());
@@ -55,6 +61,14 @@ final class FreeTerraForgedSamples implements AutoCloseable {
     private void check() {
         if (closed || Thread.currentThread().isInterrupted()) throw new CancellationException("FTF column query cancelled");
     }
+    java.util.Map<String, Long> performanceSnapshot() {
+        synchronized (answers) {
+            return java.util.Map.of("entries", (long) answers.size(), "hits", hits.sum(), "loads", loads.sum(),
+                    "waits", waits.sum(),
+                    "loadNanos", loadNanos.sum(), "waitNanos", waitNanos.sum());
+        }
+    }
+
     String diagnostics() {
         synchronized (answers) {
             return "entries=" + answers.size() + ",capacity=" + capacity + ",hits=" + hits.sum()
