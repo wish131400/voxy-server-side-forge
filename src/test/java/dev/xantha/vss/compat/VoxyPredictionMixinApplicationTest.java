@@ -117,6 +117,28 @@ class VoxyPredictionMixinApplicationTest {
             for(MethodNode method:node.methods) new Analyzer<>(new BasicVerifier()).analyze(node.name,method);
         }
     }
+    @Test void actualAsyncNodeManagerRoutesGeometryThroughTheCommitHook() throws Exception {
+        var config = """
+            {"required":true,"minVersion":"0.8","package":"dev.xantha.vss.mixin",
+             "plugin":"dev.xantha.vss.mixin.voxy.VoxyPredictionPlugin",
+             "compatibilityLevel":"JAVA_17","client":["voxy.PredictionVoxyNodeCommitMixin",
+             "voxy.PredictionVoxyNodeDispatchMixin"],"injectors":{"defaultRequire":1}}
+            """;
+        var harness = new VoxyMixinHarness(System.getProperty("vss.voxyJar"), config);
+        assertTrue(dev.xantha.vss.mixin.voxy.VoxyPredictionPlugin.supportsNodeCommit(harness::getClassNode));
+        String hierarchy = "me.cortex.voxy.client.core.rendering.hierachical.";
+        var async = new ClassNode();
+        var nodes = new ClassNode();
+        new ClassReader(harness.apply(hierarchy + "AsyncNodeManager")).accept(async, 0);
+        new ClassReader(harness.apply(hierarchy + "NodeManager")).accept(nodes, 0);
+        assertTrue(nodes.interfaces.contains("dev/xantha/vss/compat/VoxyPredictionBridge$NodeCommit"));
+        assertTrue(async.interfaces.contains("dev/xantha/vss/compat/VoxyPredictionBridge$NodeCommitDispatch"));
+        assertTrue(async.methods.stream().flatMap(m -> java.util.stream.StreamSupport.stream(m.instructions.spliterator(), false))
+                .anyMatch(i -> i instanceof MethodInsnNode c && c.owner.equals("dev/xantha/vss/compat/VoxyPredictionBridge")
+                        && c.name.equals("dispatchGeometryResult")));
+        for (MethodNode method : async.methods) new Analyzer<>(new BasicVerifier()).analyze(async.name, method);
+    }
+
     @Test void shaderWaitGuardChangesOnlyRequestSubmissionAndLeavesNativeCleanerSemanticsIntact() throws Exception {
         try(var jar=new java.util.zip.ZipFile(System.getProperty("vss.voxyJar"))) {
             String path="voxy:lod/hierarchical/traversal_dev.comp";

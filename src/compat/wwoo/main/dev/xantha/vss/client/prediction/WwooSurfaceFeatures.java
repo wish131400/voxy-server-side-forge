@@ -1,11 +1,21 @@
 package dev.xantha.vss.client.prediction;
 
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.GenerationStep;
+import net.minecraft.world.level.levelgen.feature.Feature;
+import net.minecraft.world.level.levelgen.placement.HeightmapPlacement;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 
 final class WwooSurfaceFeatures {
     private WwooSurfaceFeatures() { }
+
+    static boolean volcanicSurfaceOre(PlacedFeature feature, ResourceLocation id) {
+        return id != null && id.getNamespace().equals("wythers")
+                && id.getPath().equals("terrain/extended/volcanic_fallout_ore")
+                && feature.feature().value().feature() == Feature.ORE
+                && feature.placement().stream().anyMatch(HeightmapPlacement.class::isInstance);
+    }
 
     /** WWOO 2.0.0 places exposed terrain and trees in normally underground stages.
      * Registered IDs keep unrelated cave and ore features out of surface prediction. */

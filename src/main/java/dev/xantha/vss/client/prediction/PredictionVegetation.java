@@ -35,6 +35,7 @@ final class PredictionVegetation {
     // Stable visual ground is independent of exact prefetch order.
     static final int STABLE_GROUND_SETTINGS_VERSION = 1 << 15;
     static final int DIMENSION_FILTER_SETTINGS_VERSION = 1 << 16;
+    private static final int WWOO_SURFACE_SETTINGS_VERSION = 1 << 20;
     private static final int DIMENSION_FILTER_SETTINGS = ModList.get() != null
             && (ModList.get().isLoaded("freeterraforged") || ModList.get().isLoaded("reterraforged"))
             ? DIMENSION_FILTER_SETTINGS_VERSION : 0;
@@ -84,7 +85,8 @@ final class PredictionVegetation {
 
     static int runtimeSettings() {
         return STRUCTURE_RUNTIME_SETTINGS_VERSION | REGISTRY_CONTEXT_SETTINGS_VERSION
-                | STABLE_GROUND_SETTINGS_VERSION | PREDICATE_SETTINGS | DIMENSION_FILTER_SETTINGS;
+                | STABLE_GROUND_SETTINGS_VERSION | PREDICATE_SETTINGS | DIMENSION_FILTER_SETTINGS
+                | WWOO_SURFACE_SETTINGS_VERSION;
     }
 
     static int runtimeSettings(net.minecraft.resources.ResourceLocation dimension) {
@@ -565,6 +567,8 @@ final class PredictionVegetation {
         return switch (stage) {
             case RAW_GENERATION, LAKES, LOCAL_MODIFICATIONS, TOP_LAYER_MODIFICATION -> true;
             case SURFACE_STRUCTURES -> structures || WwooSurfaceFeatures.wythersSurfaceFeature(stage, id, trees);
+            case STRONGHOLDS -> WwooSurfaceFeatures.wythersSurfaceFeature(stage, id, trees)
+                    || WwooSurfaceFeatures.volcanicSurfaceOre(feature, id);
             case VEGETAL_DECORATION -> trees;
             case UNDERGROUND_ORES -> feature.feature().value().feature() == net.minecraft.world.level.levelgen.feature.Feature.DISK
                     || WwooSurfaceFeatures.surfaceMudReplacement(feature)

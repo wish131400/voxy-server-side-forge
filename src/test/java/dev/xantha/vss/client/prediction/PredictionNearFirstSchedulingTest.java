@@ -19,6 +19,28 @@ class PredictionNearFirstSchedulingTest {
     @BeforeAll static void bootstrap() { ClientTerrainSamplerTest.bootstrapMinecraft(); }
     @AfterEach void cleanup() throws Exception { PredictionCacheTestFiles.awaitBackgroundClose(); }
 
+    @Test void nearbyRendererPriorityFavorsNativeRequestsWithinTheSameDistanceBand() throws Exception {
+        var cpu = PredictionCpuBudget.fixed(1);
+        try (var manager = manager(sampler(new AtomicInteger(), new CountDownLatch(0), new CountDownLatch(0)),
+                null, cpu)) {
+            var speculative = key(0, 0);
+            var older = key(3, 0);
+            var newer = key(1, 0);
+            var far = key(16, 0);
+            var demand = Map.of(PredictionVoxyWorkPreparation.detail(older), 1L,
+                    PredictionVoxyWorkPreparation.detail(newer), 2L,
+                    PredictionVoxyWorkPreparation.detail(far), 0L);
+            var input = new PredictionVoxyWorkPreparation.Input(manager.layout(), null, null,
+                    0, 80, 0, 1000, -64, 384, 512, 0, 0,
+                    Set.of(speculative, older, newer, far), Set.of(), Set.of(), Set.of(),
+                    manager.renderSnapshot(), Map.of(), 0, true, demand);
+            var result = PredictionVoxyWorkPreparation.build(input);
+            assertEquals(List.of(newer, speculative, older, far), result.nearbyRendererTerrain());
+            assertTrue(result.terrain().containsAll(Set.of(speculative, older, newer, far)));
+        }
+    }
+
+
     @Test void nearTerrainAndPlantsBeatDistantMediumEvenWhileMoving() {
         var layout=VssLodLayout.of(65536,6,true,false);
         var near=key(2,0); var far=key(2,5);

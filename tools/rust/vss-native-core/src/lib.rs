@@ -21,6 +21,7 @@ pub mod density;
 pub mod freeterraforged_filters;
 pub mod freeterraforged_noise;
 mod jni_noise;
+mod jni_voxel_storage;
 mod jni_worldgen;
 pub mod lithostitched;
 pub mod noise;

@@ -45,9 +45,8 @@ public final class PersistentColumnWriter {
         }
         long lifecycleEpoch = lifecycle.currentEpoch();
         diskRuntime.submitWrite(VSSServerConfig.CONFIG.persistentColumnCacheWriteQueueLimit, () -> {
-            if (!lifecycle.isStale(lifecycleEpoch) && isWriteFresh(dimension, columnData)) {
-                persistentStore.write(server, dimension, columnData);
-            }
+            persistentStore.writeConfirmed(server, dimension, columnData,
+                    () -> !lifecycle.isStale(lifecycleEpoch) && isWriteFresh(dimension, columnData));
         }, e -> VSSLogger.debug("Persistent LOD write rejected: " + e.getMessage()));
     }
 
@@ -63,8 +62,8 @@ public final class PersistentColumnWriter {
         return diskRuntime.submitWriteUnrestricted(() -> {
             boolean saved = false;
             try {
-                saved = !lifecycle.isStale(epoch) && isWriteFresh(dimension, columnData)
-                        && persistentStore.writeConfirmed(server, dimension, columnData);
+                saved = persistentStore.writeConfirmed(server, dimension, columnData,
+                        () -> !lifecycle.isStale(epoch) && isWriteFresh(dimension, columnData));
             } finally {
                 completion.accept(saved);
             }

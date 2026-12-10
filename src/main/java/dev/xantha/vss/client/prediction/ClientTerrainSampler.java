@@ -453,6 +453,14 @@ public class ClientTerrainSampler implements AutoCloseable {
     /** Release chunk-bound surface rules when this prediction task completes. */
     SamplingScope terrainRequest() { return surfaceMaterials == null ? () -> {} : surfaceMaterials.request(); }
 
+    /** A backend may retain immutable seed terrain when authoritative captures change. */
+    ClientColumnSample retainAfterCapture(ClientColumnSample sample) {
+        // Staged generation builds seed-only volumes. Captures and derived samples
+        // have separate provenance and must be resolved again from their sources.
+        return stagedSurface() && sample != null && !sample.captured()
+                && sample.reusableFor(false) && sample.volume() != null ? sample : null;
+    }
+
     ClientColumnSample resolveInterior(ClientColumnSample sample, int x, int z) {
         return resolveInterior(sample,x,z,this::surfaceY);
     }

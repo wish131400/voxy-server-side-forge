@@ -153,7 +153,7 @@ final class PredictionVoxelCache {
         // Finished publications release their halo. Compare them as a complete full grid,
         // otherwise a nearly finished saved halo could outrank the cropped final samples.
         if (!PredictionSurfaceRefinement.pending(progress)) complete=(tile.axis()+2)*(tile.axis()+2);
-        return tile.axis() * (66*66+1)*2 + complete*2
+        return tile.axis() * PredictionSurfaceRefinement.QUALITY_STRIDE * 2 + complete * 2
                 + (tile.surfaceComplete() && !tile.approximateDecorations() ? 1 : 0);
     }
 

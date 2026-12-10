@@ -157,12 +157,41 @@ class PredictionFarDecorationTest {
             var priority=PredictionTileManager.class.getDeclaredMethod("workPriority",PredictionTileManager.PredictionTileKey.class,boolean.class);priority.setAccessible(true);
             assertTrue((int)priority.invoke(manager,keys.get(1),true)<(int)priority.invoke(manager,keys.get(0),true));
             var reserve=PredictionTileManager.class.getDeclaredMethod("tryReserveBuildSlots",PredictionTileManager.PredictionTileKey.class,boolean.class,boolean.class);reserve.setAccessible(true);
-            for(int i=0;i<3;i++) {var slot=(AutoCloseable)reserve.invoke(manager,keys.get(0),true,true);assertNotNull(slot);held.add(slot);}
-            assertNull(reserve.invoke(manager,keys.get(0),true,true),"Fallback cannot occupy all surface workers");
+            int surfaceLimit = (int)call(manager, "refinementLimit");
+            for (int i = 0; i < Math.max(1, surfaceLimit - 1); i++) {
+                var slot = (AutoCloseable)reserve.invoke(manager, keys.get(0), true, true);
+                assertNotNull(slot);
+                held.add(slot);
+            }
+            assertNull(reserve.invoke(manager,keys.get(0),true,true),"Fallback must respect the effective surface allowance");
+            if (surfaceLimit == 1) held.remove(0).close();
             var coverage=(AutoCloseable)reserve.invoke(manager,keys.get(1),true,false);assertNotNull(coverage);held.add(coverage);
             for(var slot:held) {slot.close();slot.close();}held.clear();
             assertEquals(0,((java.util.concurrent.atomic.AtomicInteger)field("activeFarCompletions").get(manager)).get());
             assertEquals(0,((java.util.concurrent.atomic.AtomicInteger)field("activeSurfaceBuilds").get(manager)).get());
+            var near = new PredictionTileManager.PredictionTileKey(Level.OVERWORLD, 0, 0, 0);
+            ((Set<PredictionTileManager.PredictionTileKey>)field("voxyDetailTargets").get(manager)).add(near);
+            var detailWork = (ArrayDeque<PredictionTileManager.PredictionTileKey>)field("voxyDetailWork").get(manager);
+            detailWork.add(near);
+            var preview = (AutoCloseable)reserve.invoke(manager, keys.get(1), true, false);
+            assertNotNull(preview);
+            held.add(preview);
+            assertEquals(1, manager.demandSnapshot().get("farPreviewActive"));
+            assertNull(reserve.invoke(manager, keys.get(1), true, false));
+            var nearbyTerrain = (AutoCloseable)reserve.invoke(manager, near, false, false);
+            assertNotNull(nearbyTerrain);
+            held.add(nearbyTerrain);
+            nearbyTerrain.close();
+            detailWork.clear();
+            if (surfaceLimit > 1) {
+                var second = (AutoCloseable)reserve.invoke(manager, keys.get(1), true, false);
+                assertNotNull(second, "Far previews resume normal concurrency once nearby work clears");
+                held.add(second);
+                second.close();
+            }
+            preview.close();
+            preview.close();
+            assertEquals(0, manager.demandSnapshot().get("farPreviewActive"));
         } finally {for(var slot:held)slot.close();config.predictionFarDecorations=enabled;config.predictionExactDistanceBlocks=radius;config.predictionRefinementWorkers=workers;}
     }
 

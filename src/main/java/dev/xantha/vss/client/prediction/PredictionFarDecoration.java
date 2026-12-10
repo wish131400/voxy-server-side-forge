@@ -203,7 +203,7 @@ final class PredictionFarDecoration {
         int ax = Math.floorDiv(x, environmentStep) * environmentStep, az = Math.floorDiv(z, environmentStep) * environmentStep;
         long key = (long) ax << 32 | az & 0xffffffffL;
         var sample = javaColumns.get(key);
-        if (sample == null) { sample = anchorGround.sample(ax, az); javaColumns.put(key, sample); }
+        if (sample == null) { sample = anchorGround.sample(ax, az, this::checkCurrent); javaColumns.put(key, sample); }
         return sample;
     }
 
@@ -367,7 +367,7 @@ final class PredictionFarDecoration {
                     checkCurrent();long hash=candidate==0?cellHash:mix(cellHash^candidate*0x632be59bd9b4e019L);
                     int x=candidate==0?anchorX:cx*5+(int)Long.remainderUnsigned(mix(hash^11),5)-2;
                     int z=candidate==0?anchorZ:cz*5+(int)Long.remainderUnsigned(mix(hash^17),5)-2;
-                    var support=candidate==0?ground:anchorGround.sample(x,z);
+                    var support=candidate==0?ground:anchorGround.sample(x,z,this::checkCurrent);
                     if(candidate!=0)anchorSamples++;
                     if(!support.hasSurface() || support.hasFluid()
                             || !biomeRules.getOrDefault(support.biomeIndex(),List.of()).contains(rule))continue;

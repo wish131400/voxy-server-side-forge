@@ -31,6 +31,23 @@ import net.minecraft.world.level.levelgen.placement.*;
 import org.junit.jupiter.api.*;
 
 class PredictionVegetationTest {
+    @Test void admitsOnlySurfaceHeightVolcanicFalloutOre() {
+        var key = net.minecraft.resources.ResourceLocation.parse("wythers:terrain/extended/volcanic_fallout_ore");
+        var step = net.minecraft.world.level.levelgen.GenerationStep.Decoration.STRONGHOLDS.ordinal();
+        var configured = new net.minecraft.world.level.levelgen.feature.ConfiguredFeature<>(
+                net.minecraft.world.level.levelgen.feature.Feature.ORE,
+                new net.minecraft.world.level.levelgen.feature.configurations.OreConfiguration(
+                        new net.minecraft.world.level.levelgen.structure.templatesystem.BlockMatchTest(Blocks.STONE),
+                        Blocks.MUD.defaultBlockState(), 64));
+        var surface = new net.minecraft.world.level.levelgen.placement.PlacedFeature(net.minecraft.core.Holder.direct(configured),
+                List.of(net.minecraft.world.level.levelgen.placement.HeightmapPlacement.onHeightmap(
+                        net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG)));
+        var underground = new net.minecraft.world.level.levelgen.placement.PlacedFeature(net.minecraft.core.Holder.direct(configured),
+                List.of());
+        assertTrue(PredictionVegetation.surfaceFeature(step, surface, false, false, false, key));
+        assertFalse(PredictionVegetation.surfaceFeature(step, underground, false, false, false, key));
+    }
+
     @org.junit.jupiter.api.io.TempDir java.nio.file.Path diskDirectory;
     private static HolderLookup.Provider lookup;
     private static Map<TagKey<Block>, List<Holder<Block>>> previousTags;

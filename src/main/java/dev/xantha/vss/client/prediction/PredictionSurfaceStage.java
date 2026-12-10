@@ -20,7 +20,7 @@ import net.minecraft.world.level.levelgen.blending.Blender;
 
 /** Runs transformed surface hooks on native occupancy, retaining only immutable vertical runs. */
 final class PredictionSurfaceStage implements AutoCloseable {
-    private static final int MAX_CHUNKS=64;
+    private static final int MAX_CHUNKS=512;
     private static final long MAX_BYTES=16L*1024*1024;
     private final ClientTerrainSampler context;
     private final BiConsumer<ChunkPos,ProtoChunk> terrain;

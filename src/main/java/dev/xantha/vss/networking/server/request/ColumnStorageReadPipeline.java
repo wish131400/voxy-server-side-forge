@@ -259,7 +259,7 @@ public final class ColumnStorageReadPipeline {
             if (lifecycle.isStale(readContext.lifecycleEpoch())) {
                 return;
             }
-            readExistingChunkNbtAsync(readContext, storedData).whenComplete((diskNbtRead, error) -> {
+            readExistingChunkNbtAsync(readContext, storedData, dirtyTimestamp).whenComplete((diskNbtRead, error) -> {
                 DiskNbtReadResult completed = error == null && diskNbtRead != null
                         ? diskNbtRead
                         : DiskNbtReadResult.failure();
@@ -284,7 +284,7 @@ public final class ColumnStorageReadPipeline {
 
     private CompletableFuture<DiskNbtReadResult> readExistingChunkNbtAsync(
             DiskReadContext readContext,
-            PersistentColumnLodStore.Entry storedData) {
+            PersistentColumnLodStore.Entry storedData, long dirtyTimestamp) {
         if (storedData != null
                 || readContext.preferLoadedColumn()
                 || !shouldReadExistingChunkNbt(
@@ -298,7 +298,7 @@ public final class ColumnStorageReadPipeline {
                 readContext.lifecycleEpoch(),
                 readContext.level().dimension(),
                 readContext.cx(),
-                readContext.cz());
+                readContext.cz(), dirtyTimestamp);
         NbtSharedRead created = new NbtSharedRead(readContext);
         NbtSharedRead existing = inFlightNbtReads.putIfAbsent(key, created);
         if (existing != null) {
@@ -532,8 +532,9 @@ public final class ColumnStorageReadPipeline {
                 return;
             }
         }
-        if (latestDirtyTimestamp > columnTimestamp) {
-            handleMissingDiskColumn(readContext, player, effectiveColumnTimestamp);
+        if (readFailed || latestDirtyTimestamp > columnTimestamp) {
+            requestState.clearRequest(requestId);
+            sendBackpressured(player, requestId);
             return;
         }
         if (diskData == null || !diskData.hasBody() || !diskData.isDeliverable()) {
@@ -720,7 +721,7 @@ public final class ColumnStorageReadPipeline {
         CANCELLED
     }
 
-    private record NbtReadKey(long lifecycleEpoch, ResourceKey<Level> dimension, int chunkX, int chunkZ) {
+    private record NbtReadKey(long lifecycleEpoch, ResourceKey<Level> dimension, int chunkX, int chunkZ, long dirtyTimestamp) {
     }
 
     public record NbtDiagnostics(
