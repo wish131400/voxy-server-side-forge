@@ -244,10 +244,19 @@ public class ClientTerrainSampler implements AutoCloseable {
         return surfaceMaterials == null ? sample : surfaceMaterials.resolvePreview(sample, x, z, terrain);
     }
 
+    private final java.util.concurrent.ConcurrentMap<Holder<Biome>, Integer> previewGroundMaterials =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     int previewGroundBlock(int x, int floor, int z) {
         var biome = previewBiome(x, floor - 1, z);
-        String path = biome.unwrapKey().map(key -> key.location().getPath()).orElse("");
-        return PredictionMaterialPalette.representativeBlock(path, false, lavaOcean, false);
+        return previewGroundMaterials.computeIfAbsent(biome, holder -> {
+            String path = holder.unwrapKey().map(key -> key.location().getPath()).orElse("");
+            if (path.equals("windswept_gravelly_hills")
+                    && WwooSurfaceFeatures.gravelPreview(generator.getBiomeGenerationSettings(holder))) {
+                return net.minecraft.core.registries.BuiltInRegistries.BLOCK.getId(Blocks.GRAVEL);
+            }
+            return PredictionMaterialPalette.representativeBlock(path, false, lavaOcean, false);
+        });
     }
 
     public DimensionProfile profile() {
@@ -284,7 +293,7 @@ public class ClientTerrainSampler implements AutoCloseable {
     final java.util.function.Supplier<String> legacyCacheIdentity() { return legacyCacheIdentity; }
 
     private volatile Holder<Biome>[] cachedBiomeHolders;
-    final Holder<Biome> cacheBiomeHolder(int index) {
+    Holder<Biome> cacheBiomeHolder(int index) {
         var context=decorationContext();
         if(context!=this)return context.cacheBiomeHolder(index);
         var holders=cachedBiomeHolders;
@@ -374,6 +383,9 @@ public class ClientTerrainSampler implements AutoCloseable {
 
     /** Ceiling worlds need occupancy throughout the column, not an exterior heightfield. */
     boolean stagedSurface() { return false; }
+    void reuseSurfaceGrid(int baseX, int baseZ, int step, int grid, ClientColumnSample[] samples,
+                          java.util.function.BooleanSupplier current) { }
+    boolean preferChunkSurfaceGrid(int stepBlocks) { return false; }
     /** Display templates are independent of the full-volume surface implementation. */
     boolean supportsFarDecorations() { return false; }
 
@@ -745,6 +757,11 @@ public class ClientTerrainSampler implements AutoCloseable {
                 PredictionMaterialPalette.dirtIndex(), PredictionMaterialPalette.stoneIndex(),
                 ClientColumnSample.NO_SPAN, ClientColumnSample.NO_SPAN,
                 ClientColumnSample.NO_SPAN, ClientColumnSample.NO_SPAN);
+    }
+
+    boolean snowAt(int index, net.minecraft.core.BlockPos pos) {
+        var holder = cacheBiomeHolder(index);
+        return holder != null && holder.value().getPrecipitationAt(pos) == Biome.Precipitation.SNOW;
     }
 
     public int seaLevel() {

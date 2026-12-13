@@ -257,21 +257,28 @@ class PredictionProgressiveLoadingTest {
         int oldDistance = config.predictionDistanceBlocks;
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
+        var unblocked = new CountDownLatch(1);
         var blockOnce = new AtomicBoolean(true);
-        config.predictionDistanceBlocks = surface ? 65536 : 1024;
+        int fixtureDistance = surface ? VSSClientConfig.MAX_PREDICTION_DISTANCE_BLOCKS : 1024;
+        config.predictionDistanceBlocks = fixtureDistance;
+        var layout = VssLodLayout.of(fixtureDistance, 1, true, false);
+        var root = key(1, layout.levelCount() - 1);
+        int rootStartX = layout.tileBlocks(root.lod());
         var sampler = new ClientTerrainSampler(PROFILE.seed(), PROFILE) {
             @Override public ClientColumnSample sample(int x, int z) {
                 return source.sample(x, z);
             }
             @Override ClientTerrainSampler decorationContext() { return source; }
             @Override public ClientColumnSample sampleForLod(int x, int z, int step) {
-                if (x > (surface ? 65536 : 1024) && blockOnce.compareAndSet(true, false)) {
+                if (x >= rootStartX && blockOnce.compareAndSet(true, false)) {
                     entered.countDown();
                     try {
                         if (!release.await(20, TimeUnit.SECONDS)) throw new IllegalStateException("blocked root timed out");
                     } catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                         throw new java.util.concurrent.CancellationException();
+                    } finally {
+                        unblocked.countDown();
                     }
                 }
                 return source.sampleForLod(x, z, step);
@@ -286,19 +293,14 @@ class PredictionProgressiveLoadingTest {
             executor.setMaximumPoolSize(2);
             {
                 // Start one unrelated root before applying the telescope's
-                // priority. This fixture must not build a 64 km medium world
-                // merely to exercise a single decoration publication.
-                var root=key(1,manager.layout().levelCount()-1);
+                // priority, so the test can exercise a single decoration publication.
                 var desiredField=PredictionTileManager.class.getDeclaredField("desiredKeys");desiredField.setAccessible(true);
                 ((Set<PredictionTileManager.PredictionTileKey>)desiredField.get(manager)).add(root);
                 var enqueue=PredictionTileManager.class.getDeclaredMethod("enqueue",PredictionTileManager.PredictionTileKey.class,int.class,int.class,boolean.class);
                 enqueue.setAccessible(true);enqueue.invoke(manager,root,0,0,false);
             }
-            long planDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
-            while (entered.getCount()>0 && System.nanoTime()<planDeadline) {
-                replan(manager,surface); entered.await(10,TimeUnit.MILLISECONDS);
-            }
-            assertEquals(0,entered.getCount(), "fixture must keep one far horizon job unfinished");
+            // Establish the blocked worker before publishing a new plan.
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "fixture must keep one far horizon job unfinished");
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
             while (!hasNearDetail(manager, surface) && System.nanoTime() < deadline) {
                 replan(manager,surface);
@@ -306,7 +308,7 @@ class PredictionProgressiveLoadingTest {
             }
             assertTrue(hasNearDetail(manager, surface), "near detail finishes while unrelated distant coverage is still blocked: "
                     + manager.surfaceDiagnostics());
-            if(surface) assertEquals(1, release.getCount(), "explicit telescope work bypasses the distant medium wave");
+            assertEquals(1, unblocked.getCount(), "the root must still be blocked when near detail publishes");
             assertEquals(0, manager.failedTileCount());
             release.countDown();
         } finally {

@@ -48,6 +48,10 @@ final class PredictionSurfaceTerrainSampler extends ClientTerrainSampler {
     }
     @Override int initialTerrainCellAxis(int lod){return PredictionWorkOrder.initialCellAxis(lod);}
     @Override boolean stagedSurface(){return true;}
+    @Override void reuseSurfaceGrid(int baseX, int baseZ, int step, int grid, ClientColumnSample[] samples,
+                                    java.util.function.BooleanSupplier current) {
+        surfaces.reuseGrid(baseX, baseZ, step, grid, samples, current);
+    }
     @Override boolean supportsFarDecorations(){return source.supportsFarDecorations();}
     @Override void refineSurfaceChunk(int baseX,int baseZ,int step,int grid,ClientColumnSample[] samples,
             int fromX,int toX,int fromZ,int toZ,java.util.function.BooleanSupplier current) {

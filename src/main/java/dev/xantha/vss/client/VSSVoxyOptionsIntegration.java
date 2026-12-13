@@ -148,7 +148,9 @@ public final class VSSVoxyOptionsIntegration {
     }
 
     private static List<OptionPage> createPages() {
-        return ImmutableList.of(createSyncPage(), createPredictionPage());
+        return Boolean.TRUE.equals(dev.xantha.vss.client.prediction.PredictionCoreAffinity.diagnostics().get("supported"))
+                ? ImmutableList.of(createSyncPage(), createCpuPage(), createPredictionPage())
+                : ImmutableList.of(createSyncPage(), createPredictionPage());
     }
 
     private static OptionPage createSyncPage() {
@@ -441,19 +443,6 @@ public final class VSSVoxyOptionsIntegration {
                         .setImpact(OptionImpact.HIGH).build())
                 .add(tierOption)
                 .add(threadOption)
-                .add(OptionImpl.createBuilder(int.class, clientStorage)
-                        .setName(Component.translatable("vss.voxy_options.prediction_core_mode"))
-                        .setTooltip(Component.translatable("vss.voxy_options.prediction_core_mode.tooltip"))
-                        .setControl(option -> new SliderControl(option, 0, 3, 1, VSSVoxyOptionsIntegration::formatCoreMode))
-                        .setBinding((config, value) -> config.predictionCoreMode = coreMode(value).configName(),
-                                config -> dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.fromName(config.predictionCoreMode).ordinal())
-                        .setImpact(OptionImpact.HIGH).build())
-                .add(OptionImpl.createBuilder(int.class, clientStorage)
-                        .setName(Component.translatable("vss.voxy_options.prediction_reserved_cores"))
-                        .setTooltip(Component.translatable("vss.voxy_options.prediction_reserved_cores.tooltip"))
-                        .setControl(option -> new SliderControl(option, 0, PredictionPerformanceProfile.maximumWorkers(), 1, VSSVoxyOptionsIntegration::formatReservedCores))
-                        .setBinding((config, value) -> config.predictionReservedCores = value, config -> config.predictionReservedCores)
-                        .setImpact(OptionImpact.HIGH).build())
                 .build());
 
         groups.add(OptionGroup.createBuilder()
@@ -502,30 +491,56 @@ public final class VSSVoxyOptionsIntegration {
          return dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.values()[Math.max(0, Math.min(3, index))];
      }
 
-     private static Component formatCoreMode(int value) {
-         var mode = coreMode(value);
-         var info = dev.xantha.vss.client.prediction.PredictionCoreAffinity.diagnostics();
-         Component label = Component.translatable("vss.voxy_options.core_mode_" + mode.configName());
-        if (mode == dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.SYSTEM
-                && !Boolean.TRUE.equals(info.get("supported"))) return label;
-         if (mode != dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.SYSTEM
-                 && (!Boolean.TRUE.equals(info.get("supported"))
-                     || mode == dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.EFFICIENCY
-                         && !Boolean.TRUE.equals(info.get("hybrid"))))
-             return Component.translatable("vss.voxy_options.core_mode_unavailable", label);
-         return Component.translatable("vss.voxy_options.core_mode_topology", label,
-                 info.get("performanceCores"), info.get("efficiencyCores"));
-     }
+    private static OptionPage createCpuPage() {
+        ClientStorage clientStorage = new ClientStorage();
+        var mode = OptionImpl.createBuilder(int.class, clientStorage)
+                .setName(Component.translatable("vss.voxy_options.prediction_core_mode"))
+                .setTooltip(coreTooltip())
+                .setControl(option -> new SliderControl(option, 0, maxCoreMode(), 1, VSSVoxyOptionsIntegration::formatCoreMode))
+                .setBinding((config, value) -> config.predictionCoreMode = coreMode(value).configName(),
+                        VSSVoxyOptionsIntegration::configuredCoreMode)
+                .setImpact(OptionImpact.HIGH).build();
+        var reserve = OptionImpl.createBuilder(int.class, clientStorage)
+                .setName(Component.translatable("vss.voxy_options.prediction_reserved_cores"))
+                .setTooltip(Component.translatable("vss.voxy_options.prediction_reserved_cores.tooltip"))
+                .setEnabledPredicate(() -> usesReserve(mode.getValue()))
+                .setControl(option -> new SliderControl(option, 0, PredictionPerformanceProfile.maximumWorkers(), 1, VSSVoxyOptionsIntegration::formatReservedCores))
+                .setBinding((config, value) -> config.predictionReservedCores = value, config -> config.predictionReservedCores)
+                .setImpact(OptionImpact.HIGH).build();
+        return new OptionPage(Component.translatable("vss.voxy_options.advanced_cpu"),
+                ImmutableList.of(OptionGroup.createBuilder().add(mode).add(reserve).build()));
+    }
+
+    private static int maxCoreMode() {
+        return Boolean.TRUE.equals(dev.xantha.vss.client.prediction.PredictionCoreAffinity.diagnostics().get("hybrid")) ? 3 : 2;
+    }
+
+    private static int configuredCoreMode(VSSClientConfig config) {
+        int mode = dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.fromName(config.predictionCoreMode).ordinal();
+        return mode <= maxCoreMode() ? mode : 0;
+    }
+
+    private static boolean usesReserve(int mode) {
+        return mode == 1 || mode == 2;
+    }
+
+    private static Component coreTooltip() {
+        var info = dev.xantha.vss.client.prediction.PredictionCoreAffinity.diagnostics();
+        return Component.translatable("vss.voxy_options.core_mode_topology",
+                Component.translatable("vss.voxy_options.prediction_core_mode.tooltip"),
+                info.get("performanceCores"), info.get("efficiencyCores"));
+    }
+
+    private static Component formatCoreMode(int value) {
+        return Component.translatable("vss.voxy_options.core_mode_" + coreMode(value).configName());
+    }
 
      private static Component formatReservedCores(int value) {
          return Component.translatable("vss.voxy_options.reserved_cores", value);
      }
 
      private static Component formatTier(PredictionPerformanceProfile profile) {
-        Component name = Component.translatable("vss.voxy_options.tier_" + profile.configName());
-        return profile == PredictionPerformanceProfile.CUSTOM ? name
-                : Component.translatable("vss.voxy_options.tier_threads", name,
-                        profile.poolSize(PredictionPerformanceProfile.maximumWorkers()));
+        return Component.translatable("vss.voxy_options.tier_" + profile.configName());
     }
 
     private static Component formatDecorationDistance(int value) {

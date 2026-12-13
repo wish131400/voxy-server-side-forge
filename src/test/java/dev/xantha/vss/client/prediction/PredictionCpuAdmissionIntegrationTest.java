@@ -116,7 +116,8 @@ class PredictionCpuAdmissionIntegrationTest {
         var budget = budget(clock);
         var sampler = new Sampler(null);
         try (var manager = manager(sampler, budget)) {
-            var key = root(manager, 2);
+            // Keep the target inside the decoration radius so this tests view priority.
+            var key = new PredictionTileKey(PROFILE.levelKey(), 8, 0, 0);
             int axis = manager.layout().cellAxis(key.lod());
             plan(manager, key, axis, axis);
             keys(manager, "surfaceDesired").add(key);

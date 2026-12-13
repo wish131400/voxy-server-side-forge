@@ -1,6 +1,7 @@
 package dev.xantha.vss.client.prediction;
 
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.biome.BiomeGenerationSettings;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.feature.Feature;
@@ -8,7 +9,15 @@ import net.minecraft.world.level.levelgen.placement.HeightmapPlacement;
 import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 
 final class WwooSurfaceFeatures {
+    private static final String WINDSWEPT_GRAVEL = "terrain/extended/base_windswept_gravelly_hills";
+
     private WwooSurfaceFeatures() { }
+
+    static boolean gravelPreview(BiomeGenerationSettings settings) {
+        return settings.features().stream().anyMatch(features -> features.stream().anyMatch(holder ->
+                holder.unwrapKey().map(key -> key.location().getNamespace().equals("wythers")
+                        && key.location().getPath().equals(WINDSWEPT_GRAVEL)).orElse(false)));
+    }
 
     static boolean volcanicSurfaceOre(PlacedFeature feature, ResourceLocation id) {
         return id != null && id.getNamespace().equals("wythers")
@@ -31,7 +40,7 @@ final class WwooSurfaceFeatures {
                     || path.equals("terrain/feature/tepui_terrain");
             case UNDERGROUND_STRUCTURES -> path.equals("terrain/extended/sandify_rooted_dirt")
                     || path.equals("terrain/extended/red_sandify_rooted_dirt");
-            case STRONGHOLDS -> path.equals("terrain/extended/base_windswept_gravelly_hills")
+            case STRONGHOLDS -> path.equals(WINDSWEPT_GRAVEL)
                     || path.equals("terrain/local/base_dark_forest")
                     || path.equals("terrain/local/volcanic_basalt_cliffs")
                     || path.equals("terrain/extended/volcanic_fallout")

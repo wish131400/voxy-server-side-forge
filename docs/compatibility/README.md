@@ -21,6 +21,10 @@ Neo Voxy `0.3.5-alpha.2-mc1.20.1-forge-client` 的上游源码保留了 VSS 使�
 
 收到服务端数据、Voxy 接受入队和最终显示远景是不同阶段。`acceptedMeans=enqueued-not-rendered` 仅说明原生入口接受了任务；`strict.active=false` 表示预测交接排序未启用，`voxyVisibility=unrestricted` 表示 VSS 没有限制 Voxy 显示。这些日志不能单独判定渲染器已经工作，也不能用来认定整个分支不兼容。
 
+## UltraTerraForged
+
+新增 UTF `1.0.3` 的明确预测适配，覆盖本项目对应的游戏与加载器版本。预设和噪声同步后初始化上下文，保留 UTF 原生 Java 滤波，读取其单参数地形字段及绝对水位，并独立释放世界缓存。逐版本发布包、离线验证范围及实机边界见 [UltraTerraForged 兼容说明](ultraterraforged.md)。
+
 ## Xaero 世界地图
 
 客户端安装 [Xaero's World Map](https://modrinth.com/mod/xaeros-world-map) 后，VSS 会把服务端发送的真实远景列写入世界地图，不要求安装 Voxy。原版已经加载的近处区块仍由 Xaero 自己绘制。

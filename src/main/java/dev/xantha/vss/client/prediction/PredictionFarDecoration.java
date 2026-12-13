@@ -24,8 +24,13 @@ final class PredictionFarDecoration {
     private PredictionVoxySource.Tile displayGround;
     private java.util.function.LongPredicate captured = ignored -> false;
     private boolean isCaptured(int x,int z) { return captured.test((long)Math.floorDiv(x,16)<<32 | Math.floorDiv(z,16)&0xffffffffL); }
+    private PredictionPreviewGround previewGround;
+    private int previewChecks;
+    void usePreviewGround() {
+        previewGround = new PredictionPreviewGround(displayGround,sampler.cacheBiomes());
+    }
     private void checkCurrent() {
-        if (Thread.currentThread().isInterrupted() || !currentBuild.getAsBoolean())
+        if (Thread.currentThread().isInterrupted() || (previewGround==null || (previewChecks++ & 63)==0) && !currentBuild.getAsBoolean())
             throw new java.util.concurrent.CancellationException("far decoration changed");
     }
     Scope enter(java.util.function.BooleanSupplier current, java.util.function.LongPredicate captured,
@@ -53,6 +58,7 @@ final class PredictionFarDecoration {
     final Map<PlacementModifier,Double> densities;
     final PredictionSharedCache<Long,SelectionPage> selections;
     final PredictionSharedCache<RotationKey,List<Span>> rotations;
+    final PredictionFarProjection projections;
     final Map<ConfiguredFeature<?,?>,List<Template>> templates;
     final List<Map<String,Object>> audit;
     long anchors, selected, accepted, anchorSamples, emitted, tinyOmitted, templateAttempts, templateFailures;
@@ -74,46 +80,73 @@ final class PredictionFarDecoration {
         @Override public int hashCode(){return System.identityHashCode(template)*31+rotation;}
     }
     record Result(List<PredictionVoxySource.Box> boxes,List<Anchor> anchors) {}
-    static final class Votes {
-        private final int step;
-        private final long[] coverage;
-        private long firstCoverage;
-        private int occupied;
-        private boolean containsNonLeaves;
-        final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap counts=new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap(2);
-        Votes(int step) {
-            this.step=step;
-            // Most distant leaf cells at spacing 4 fit in one word, with no extra allocation.
-            coverage=step<=4?null:new long[(step*step*step+63)/64];
+    static class MaterialVotes {
+        final int step;
+        int occupied;
+        boolean containsNonLeaves;
+        private int firstState, firstWeight;
+        private it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap otherWeights;
+        MaterialVotes(int step) { this.step = step; }
+
+        void addWeight(BlockState state, int weight) {
+            if (weight > 0) addStateWeight(net.minecraft.world.level.block.Block.getId(state), weight);
         }
-        void add(BlockState state,int x,int z,int bottom,int top) {
-            containsNonLeaves|=!state.is(BlockTags.LEAVES);
-            int weight=0,bit=(z*step+x)*step+bottom,end=(z*step+x)*step+top;
-            while(bit<end) {
-                int count=Math.min(end-bit,64-(bit&63));
-                long mask=(-1L >>> (64-count)) << (bit&63);
-                if(coverage==null) {
-                    weight+=Long.bitCount(mask&~firstCoverage);firstCoverage|=mask;
-                } else {
-                    int word=bit>>>6;
-                    weight+=Long.bitCount(mask&~coverage[word]);coverage[word]|=mask;
-                }
-                bit+=count;
+        void addStateWeight(int state, int weight) {
+            if (weight == 0) return;
+            if (occupied == 0) firstState = state;
+            occupied += weight;
+            if (state == firstState) firstWeight += weight;
+            else {
+                if (otherWeights == null) otherWeights = new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap(2);
+                otherWeights.addTo(state, weight);
             }
-            // Overlapping crowns cannot vote multiple times for the same fine voxel.
-            occupied+=weight;
-            if(weight>0)counts.addTo(net.minecraft.world.level.block.Block.getId(state),weight);
+        }
+        int weightOf(int state) {
+            return state == firstState ? firstWeight : otherWeights == null ? 0 : otherWeights.get(state);
         }
         boolean visible() {
-            // Keep trunks/other decoration. For leaves, air participates in the coverage decision.
-            // A low 1/8 threshold retains airy crowns while rejecting isolated edge fragments.
-            return containsNonLeaves || occupied*8>=step*step*step;
+            return containsNonLeaves || occupied * 8 >= step * step * step;
         }
         BlockState winner() {
-            if(!visible())return Blocks.AIR.defaultBlockState();
-            int chosen=Integer.MAX_VALUE,max=-1;
-            for(var e:counts.int2IntEntrySet())if(e.getIntValue()>max || e.getIntValue()==max && e.getIntKey()<chosen) {chosen=e.getIntKey();max=e.getIntValue();}
+            if (!visible()) return Blocks.AIR.defaultBlockState();
+            int chosen = firstState, max = firstWeight;
+            if (otherWeights != null) for (var e : otherWeights.int2IntEntrySet()) {
+                if (e.getIntValue() > max || e.getIntValue() == max && e.getIntKey() < chosen) {
+                    chosen = e.getIntKey();
+                    max = e.getIntValue();
+                }
+            }
             return net.minecraft.world.level.block.Block.stateById(chosen);
+        }
+    }
+
+    static final class Votes extends MaterialVotes {
+        private final long[] coverage;
+        private long firstCoverage;
+
+        Votes(int step) {
+            super(step);
+            // Most distant leaf cells at spacing 4 fit in one word, with no extra allocation.
+            coverage = step <= 4 ? null : new long[(step * step * step + 63) / 64];
+        }
+        void add(BlockState state, int x, int z, int bottom, int top) {
+            containsNonLeaves |= !state.is(BlockTags.LEAVES);
+            int weight = 0, bit = (z * step + x) * step + bottom, end = (z * step + x) * step + top;
+            while (bit < end) {
+                int count = Math.min(end - bit, 64 - (bit & 63));
+                long mask = (-1L >>> (64 - count)) << (bit & 63);
+                if (coverage == null) {
+                    weight += Long.bitCount(mask & ~firstCoverage);
+                    firstCoverage |= mask;
+                } else {
+                    int word = bit >>> 6;
+                    weight += Long.bitCount(mask & ~coverage[word]);
+                    coverage[word] |= mask;
+                }
+                bit += count;
+            }
+            // Overlapping crowns cannot vote multiple times for the same fine voxel.
+            addWeight(state, weight);
         }
     }
 
@@ -132,6 +165,7 @@ final class PredictionFarDecoration {
         anchorGround=new PredictionFarGround(sampler);
         selections=new PredictionSharedCache<>(4096,8L<<20,SelectionPage::bytes);
         rotations=new PredictionSharedCache<>(512,8L<<20,spans->64L+spans.size()*48L);
+        projections=new PredictionFarProjection();
         this.proxyEnvironment=proxyEnvironment;
         this.environmentStep=environmentStep;
         context=sampler.decorationContext();
@@ -178,7 +212,7 @@ final class PredictionFarDecoration {
         sampler=model.sampler; context=model.context; proxyEnvironment=model.proxyEnvironment; environmentStep=model.environmentStep;
         replaced=model.replaced; biomeRules=model.biomeRules; parsed=model.parsed;
         densities=model.densities;
-        selections=model.selections;rotations=model.rotations;
+        selections=model.selections;rotations=model.rotations;projections=model.projections;
         templates=model.templates; audit=model.audit;
     }
     PredictionFarDecoration session() { return new PredictionFarDecoration(this); }
@@ -357,7 +391,8 @@ final class PredictionFarDecoration {
             checkCurrent();int cx=gx+i%8,cz=gz+i/8;
             long root=anchorGround.root(cx,cz);
             int anchorX=anchorGround.x(cx,root),anchorZ=anchorGround.z(cz,root);
-            var ground=anchorGround.at(cx,cz,this::checkCurrent);anchorSamples++;
+            var ground=previewGround==null ? anchorGround.at(cx,cz,this::checkCurrent) : previewGround.sample(anchorX,anchorZ);
+            if (previewGround==null) anchorSamples++;
             int biome=ground.biomeIndex(),chosen=0;
             var sites=new ArrayList<Anchor>();
             if(ground.hasSurface() && !ground.hasFluid())for(var rule:biomeRules.getOrDefault(biome,List.of())) {
@@ -367,8 +402,8 @@ final class PredictionFarDecoration {
                     checkCurrent();long hash=candidate==0?cellHash:mix(cellHash^candidate*0x632be59bd9b4e019L);
                     int x=candidate==0?anchorX:cx*5+(int)Long.remainderUnsigned(mix(hash^11),5)-2;
                     int z=candidate==0?anchorZ:cz*5+(int)Long.remainderUnsigned(mix(hash^17),5)-2;
-                    var support=candidate==0?ground:anchorGround.sample(x,z,this::checkCurrent);
-                    if(candidate!=0)anchorSamples++;
+                    var support=candidate==0?ground:previewGround==null ? anchorGround.sample(x,z,this::checkCurrent) : previewGround.sample(x,z);
+                    if(candidate!=0 && previewGround==null)anchorSamples++;
                     if(!support.hasSurface() || support.hasFluid()
                             || !biomeRules.getOrDefault(support.biomeIndex(),List.of()).contains(rule))continue;
                     chosen++;
@@ -399,27 +434,43 @@ final class PredictionFarDecoration {
     }
 
     Result generate(int bx,int bz,int span,int step,boolean coarse) {
+        return generate(bx, bz, span, step, coarse, true);
+    }
+
+    Result generate(int bx,int bz,int span,int step,boolean coarse,boolean reuseProjection) {
         reset();
+        var projection = coarse && reuseProjection && PredictionFarProjection.aligned(bx, bz, span, step)
+                ? projections.new Build(bx, bz, span, step, displayGround, captured, this::checkCurrent) : null;
         var boxes=new PredictionVoxyBoxes.Builder();
-        var coarseVoxels=coarse?new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<Votes>():null;
+        var coarseVoxels=coarse && projection == null?new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<Votes>():null;
         var sites=new ArrayList<Anchor>();
         // Fixed 5-block world grid, including template radius on all sides. Coordinates never depend on target LOD.
         int minX=Math.floorDiv(bx-26,5),maxX=Math.floorDiv(bx+span+25,5);
         int minZ=Math.floorDiv(bz-26,5),maxZ=Math.floorDiv(bz+span+25,5);
-        long pageKey=Long.MIN_VALUE;
-        SelectionPage page=null;
+        int firstPageX = Math.floorDiv(minX,8);
+        var strip = new SelectionPage[Math.floorDiv(maxX,8)-firstPageX+1];
+        int stripZ = Integer.MIN_VALUE;
         for(int gz=minZ;gz<=maxZ;gz++)for(int gx=minX;gx<=maxX;gx++) {
             checkCurrent(); anchors++;
             long root=anchorGround.root(gx,gz);
             int anchorX=anchorGround.x(gx,root),anchorZ=anchorGround.z(gz,root);
             if(!PredictionDecorationRange.placementPoint(anchorX,anchorZ) || isCaptured(anchorX,anchorZ))continue;
             int px=Math.floorDiv(gx,8),pz=Math.floorDiv(gz,8);
-            long selectionKey=(long)px<<32 | pz&0xffffffffL;
-            if(page==null || pageKey!=selectionKey) {
-                final int pageX=px,pageZ=pz;
-                page=selections.get(selectionKey,()->selectPage(pageX*8,pageZ*8),this::checkCurrent);pageKey=selectionKey;
+            if (pz != stripZ) {
+                Arrays.fill(strip,null);
+                stripZ = pz;
+            }
+            int index = px-firstPageX;
+            var page = strip[index];
+            if (page == null) {
+                long selectionKey=(long)px<<32 | pz&0xffffffffL;
+                // Approximate selections depend on this grid and must never enter the world cache.
+                page = previewGround!=null ? selectPage(px*8,pz*8)
+                        : selections.get(selectionKey,()->selectPage(px*8,pz*8),this::checkCurrent);
+                strip[index] = page;
             }
             var selection=page.cells[Math.floorMod(gz,8)*8+Math.floorMod(gx,8)];
+            if (selection.biome<0) continue;
             String biome=sampler.cacheBiomes().get(selection.biome);
             groundByBiome.merge(biome,1L,Long::sum);selected+=selection.selected;
             for(var site:selection.sites) {
@@ -431,6 +482,10 @@ final class PredictionFarDecoration {
                 if(model.woody)acceptedByBiome.merge(biome,1L,Long::sum);
                 int rotation=(int)mix(site.id^41)&3;
                 sites.add(site);
+                if (projection != null) {
+                    projection.add(site, rotation, () -> rotated(model, rotation));
+                    continue;
+                }
                 for(var s:rotated(model,rotation)) {
                     int wx=x+s.x,wz=z+s.z;
                     int localX=wx-bx,localZ=wz-bz;
@@ -464,24 +519,51 @@ final class PredictionFarDecoration {
                 }
             }
         }
-        if(coarse) {
-            long[] keys=coarseVoxels.keySet().toLongArray();Arrays.sort(keys);
-            // Publish compact target-resolution occupancy. Avoid a full-resolution block map followed by downsampling.
-            for(int i=0;i<keys.length;) {
-                long p=keys[i++];int x=BlockPos.getX(p),z=BlockPos.getZ(p),bottom=BlockPos.getY(p),top=bottom+step;
-                BlockState state=coarseVoxels.get(p).winner();
-                if(state.isAir())continue;
-                while(i<keys.length && BlockPos.getX(keys[i])==x && BlockPos.getZ(keys[i])==z
-                        && BlockPos.getY(keys[i])==top && coarseVoxels.get(keys[i]).winner()==state) {top+=step;i++;}
-                boxes.add(x,bottom,z,Math.min(span,x+step),top,Math.min(span,z+step),state);
-            }
-        }
-        return new Result(boxes.build(),List.copyOf(sites));
+        var projected = projection != null ? projection.finish()
+                : coarse ? packVotes(coarseVoxels, span, step) : boxes.build();
+        if (projection != null) emitted = projection.emitted;
+        return new Result(projected,List.copyOf(sites));
     }
+
+    static int solidTop(PredictionVoxySource.Column column) {
+        int support = Integer.MIN_VALUE;
+        for (var run : column.runs())
+            if (!run.state().isAir() && run.state().getFluidState().isEmpty())
+                support = Math.max(support, run.top());
+        return support;
+    }
+
+    static PredictionVoxyBoxes packVotes(
+            it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<? extends MaterialVotes> votes,
+            int span, int step) {
+        return packStates(votes.keySet().toLongArray(), p -> votes.get(p).winner(), span, step);
+    }
+
+    static PredictionVoxyBoxes packStates(long[] keys, java.util.function.LongFunction<BlockState> stateAt,
+                                          int span, int step) {
+        var boxes = new PredictionVoxyBoxes.Builder();
+        Arrays.sort(keys);
+        for (int i = 0; i < keys.length;) {
+            long p = keys[i++];
+            int x = BlockPos.getX(p), z = BlockPos.getZ(p), bottom = BlockPos.getY(p), top = bottom + step;
+            BlockState state = stateAt.apply(p);
+            if (state.isAir()) continue;
+            while (i < keys.length && BlockPos.getX(keys[i]) == x && BlockPos.getZ(keys[i]) == z
+                    && BlockPos.getY(keys[i]) == top && stateAt.apply(keys[i]) == state) {
+                top += step;
+                i++;
+            }
+            boxes.add(x, bottom, z, Math.min(span, x + step), top, Math.min(span, z + step), state);
+        }
+        return boxes.build();
+    }
+
     Map<String,Object> stats() {
-        return Map.of("anchors",anchors,"selected",selected,"accepted",accepted,"anchorSamples",anchorSamples,
-                "rawSpans",emitted,"tinyOmitted",tinyOmitted,"woodyByBiome",Map.copyOf(acceptedByBiome),"groundByBiome",Map.copyOf(groundByBiome),
-                "selectionCache",selections.statistics(),"rotationCache",rotations.statistics());
+        return Map.ofEntries(Map.entry("anchors",anchors),Map.entry("selected",selected),Map.entry("accepted",accepted),
+                Map.entry("anchorSamples",anchorSamples),Map.entry("rawSpans",emitted),Map.entry("tinyOmitted",tinyOmitted),
+                Map.entry("woodyByBiome",Map.copyOf(acceptedByBiome)),Map.entry("groundByBiome",Map.copyOf(groundByBiome)),
+                Map.entry("selectionCache",selections.statistics()),Map.entry("rotationCache",rotations.statistics()),
+                Map.entry("projectionCache",projections.statistics()));
     }
     Map<String,Object> initialization() {
         return Map.of("biomes",biomeRules.size(),"replacedFeatures",replaced.size(),"parsedFeatures",parsed.size(),
