@@ -39,7 +39,7 @@ final class PredictionBackendSelection {
         var execution = generator == null ? null : PredictionExecutionPlan.resolve(generator, registries);
         // Older Java/TerraBlender paths could skip their declared surface stage.
         if (execution != null && (execution.javaSurface() || generator.has("vss_original_stages")))
-            identity = "staged-worldgen-r3:" + WorldgenJson.cacheSha256(generator) + ':' + WorldgenJson.sha256(registries);
+            identity = "staged-worldgen-r4:" + WorldgenJson.cacheSha256(generator) + ':' + WorldgenJson.sha256(registries);
         if (!dev.xantha.vss.api.worldgen.DensityFunctionReplacements.empty())
             identity = "density-replacements-r1:" + dev.xantha.vss.api.worldgen.DensityFunctionReplacements.identity() + ':' + identity;
         // The old 16-block preview scan could permanently cache a lower terrain layer.
@@ -49,6 +49,9 @@ final class PredictionBackendSelection {
         if (sampler.profile().levelKey().equals(net.minecraft.world.level.Level.END) && registries != null
                 && PredictionBetterEndIsland.available(registries.getAsJsonObject("structure_templates")))
             identity = "better-end-island-pillars-r1:" + identity;
+        // Both early and live readers must skip old flooded and grass-only previews.
+        if (generator != null && plan.kind() == TerrainPredictionPlan.Kind.NOISE_GRAPH)
+            identity = "aquifer-material-r1:" + (identity == null ? "legacy" : identity);
         sampler.bindPredictionBackend("kind=" + (explicitOverride ? "BACKEND_OVERRIDE,snapshotKind=" + plan.kind() : plan.kind())
                 + ",backend=" + plan.backend() + (override == null ? "" : ",selectedBackend=" + override)
                 + ",revision=" + plan.revision() + ",executor=" + executor

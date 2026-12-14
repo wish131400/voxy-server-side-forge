@@ -453,7 +453,7 @@ final class PredictionVegetation {
                     requireCurrent(current);
                     PlacedFeature feature = features.get(index);
                     if (PredictionFarDecoration.replace(feature)) continue;
-                    if (missingRegistryFailures.contains(feature) || unsupportedFeatures.contains(feature)) continue;
+                    if (!missingRegistryFailures.isEmpty() && missingRegistryFailures.contains(feature)) continue;
                     if (pruning.excludes(feature,level,origin)) continue;
                     boolean reusableTree = treeModels != null && treeModels.supports(feature);
                     level.useDisplayTerrain(reusableTree);
@@ -463,6 +463,7 @@ final class PredictionVegetation {
                         if (!belongsToColumn(level, feature, origin, columnBiomes)) continue;
                     }
                     if (!reusableTree && nativeStage != null && nativeStage.place(index)) continue;
+                    if (!reusableTree && PredictionFarPlacementCount.firstRarityRejects(feature, random, seed, index, step, origin)) continue;
                     if (nativeStage != null) nativeStage.beforeJava();
                     level.useDisplayTerrain(reusableTree);
                     // Keep the global index even when other features were filtered.
@@ -479,7 +480,12 @@ final class PredictionVegetation {
                     } catch (RuntimeException failure) {
                         if (failure instanceof PredictionDecorationLevel.LocalPlacementFailure) localFailures.increment();
                         else if (PredictionMissingRegistry.permanent(failure, access)) missingRegistryFailures.add(feature);
-                        else if (failure instanceof UnsupportedOperationException) unsupportedFeatures.add(feature);
+                        else if (failure instanceof UnsupportedOperationException) {
+                            // A conditional world access may be unsupported at this position only.
+                            // Retain the diagnostic, never blacklist every other chunk in this world.
+                            unsupportedFeatures.add(feature);
+                            localFailures.increment();
+                        }
                         lastFeatureFailure = failure.toString();
                         failedFeatures.increment();
                         if (VSSClientConfig.CONFIG.debugLogging && loggedFailures.add(feature))
