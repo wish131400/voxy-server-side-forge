@@ -7,7 +7,7 @@ allprojects {
             useJUnitPlatform()
                     include "**/VoxyFluidSurfaceTest.class"
             include '**/PredictionNativeDemandTest.class'
-            include '**/PredictionVoxySourceTest.class', '**/VoxyPredictionBridgeTest.class', '**/VoxyPredictionMixinApplicationTest.class'
+            include '**/PredictionVoxySourceTest.class', '**/VoxyPredictionBridgeTest.class', '**/VoxyPredictionMixinApplicationTest.class', '**/VoxyNodeCommitMixinApplicationTest.class'
             include '**/PredictionVoxyLoadingIntegrationTest.class', '**/PredictionSurfaceDemandTest.class'
             include '**/PredictionParentLodTest.class', '**/PredictionParentLodIntegrationTest.class'
             include '**/PredictionViewRefinementTest.class', '**/PredictionDetailBandsTest.class', '**/PredictionScopeBudgetTest.class'
@@ -73,7 +73,7 @@ allprojects {
                     classpath = sourceSets.test.runtimeClasspath
                     useJUnitPlatform()
                     include "**/VoxyFluidSurfaceTest.class"
-                    include '**/VoxyPredictionMixinApplicationTest.class', '**/VoxyPredictionCapabilitiesTest.class', '**/VoxyIngestMixinApplicationTest.class'
+                    include '**/VoxyPredictionMixinApplicationTest.class', '**/VoxyNodeCommitMixinApplicationTest.class', '**/VoxyPredictionCapabilitiesTest.class', '**/VoxyIngestMixinApplicationTest.class'
                     include '**/VoxyNativeFaceContractTest.class', '**/VoxyRenderPipelineMixinApplicationTest.class', '**/PredictionIrisHookTest.class'
                     forkEvery = 1
                     maxHeapSize = '2G'

@@ -28,6 +28,9 @@ public final class PersistentColumnWriter {
     private final java.util.concurrent.atomic.AtomicBoolean maintenancePending = new java.util.concurrent.atomic.AtomicBoolean();
     private final Map<ResourceKey<Level>, Long2LongLinkedOpenHashMap> pendingInvalidations = new HashMap<>();
     private final Map<ResourceKey<Level>, Long2LongLinkedOpenHashMap> invalidationWatermarks = new HashMap<>();
+    static final int INDEX_BATCH = 64;
+    private long nextIndexFlushNanos;
+    private final java.util.concurrent.atomic.AtomicBoolean indexFlushPending = new java.util.concurrent.atomic.AtomicBoolean();
 
     public PersistentColumnWriter(PersistentColumnLodStore persistentStore, DiskTaskRuntime diskRuntime,
             ServerLifecycleGuard lifecycle) {
@@ -107,6 +110,34 @@ public final class PersistentColumnWriter {
         }, e -> VSSLogger.debug("Persistent LOD invalidation rejected: " + e.getMessage()));
         if (!submitted) {
             restoreInvalidations(batch);
+        }
+    }
+
+    static boolean indexFlushDue(int dirty, long now, long deadline) {
+        return dirty > 0 && (dirty >= INDEX_BATCH || deadline == 0 || now - deadline >= 0);
+    }
+
+    public void flushIndexes(MinecraftServer server) {
+        long now = System.nanoTime();
+        if (!indexFlushDue(persistentStore.dirtyRegionIndexCount(), now, nextIndexFlushNanos)
+                || !indexFlushPending.compareAndSet(false, true)) {
+            return;
+        }
+        boolean submitted = diskRuntime.submitWrite(
+                VSSServerConfig.CONFIG.persistentColumnCacheWriteQueueLimit,
+                () -> {
+                    try {
+                        persistentStore.flushDirtyIndexes(server, INDEX_BATCH);
+                    } finally {
+                        indexFlushPending.set(false);
+                    }
+                },
+                error -> indexFlushPending.set(false));
+        if (submitted) {
+            // Fixed deadline, not a sliding debounce: a busy region still reaches disk.
+            nextIndexFlushNanos = now + 250_000_000L;
+        } else {
+            indexFlushPending.set(false);
         }
     }
 

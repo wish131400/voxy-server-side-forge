@@ -116,6 +116,30 @@ class PredictionVoxySourceTest {
         assertSame(tile.columns()[0],tile.columns()[15]);
     }
 
+    @Test void uniformPageReusePreservesMixedFootprintsAndStopsAtPageBoundaries() {
+        try (var shared = new PredictionVoxySource(); var distinct = new PredictionVoxySource()) {
+            var a = tile(-1,-1,1,64,2,8);
+            var b = tile(-1,-1,1,64,2,8);
+            // Reverse traversal starts on the previous column. A peak encountered
+            // later in this footprint must still contribute, but never leak to the next.
+            a.columns()[2] = new PredictionVoxySource.Column(List.of(
+                    new PredictionVoxySource.Run(0,16,Blocks.DIRT.defaultBlockState())), "minecraft:plains");
+            for (int i=0;i<a.columns().length;i++) {
+                var c = a.columns()[i];
+                b.columns()[i] = new PredictionVoxySource.Column(c.runs(),c.biome());
+            }
+            shared.put(a);
+            distinct.put(b);
+            long pos = VoxyPredictionBridge.position(2,-1,0,-1);
+            var actual = shared.section(pos,MAPPER);
+            assertArrayEquals(distinct.section(pos,MAPPER),actual);
+            assertEquals(3L<<27,actual[3*1024+1] & (0xfffffL<<27));
+            assertEquals(0,actual[3*1024+2] & (0xfffffL<<27));
+            assertEquals(1006L,shared.diagnostics().get("uniformColumnReuses"));
+            assertEquals(0L,distinct.diagnostics().get("uniformColumnReuses"));
+        }
+    }
+
     @Test void coarsePageReadsStopAtFineOwnersAndResumeAtCorrectOffset() {
         try(var source=new PredictionVoxySource()) {
             source.put(tile(0,0,1,64,2,8));
@@ -209,6 +233,63 @@ class PredictionVoxySourceTest {
             }
             source.put(new PredictionVoxySource.Tile(fine.key(),0,0,32,32,1,fine.columns(),List.of(trunk),320,true,0));
             assertEquals(0,source.section(near,MAPPER)[24<<10|6<<5|6] & (0xfffffL<<27));
+        }
+    }
+
+    @Test void horizonSpansMatchScalarClippingOnAllFacesAndSections() {
+        var dark = new VoxyPredictionBridge.Mapper() {
+            public boolean hasSkyLight() { return false; }
+            public long map(net.minecraft.world.level.block.state.BlockState state, String biome) {
+                return state.is(Blocks.SEA_LANTERN) ? (15L << 60) | (5L << 27) : MAPPER.map(state, biome);
+            }
+        };
+        for (var mapper : List.of(SKY, dark)) try (var source = new PredictionVoxySource()) {
+            var tile = tile(-1,-1,3,32,8,256);
+            // Outside the mask: triggers the padded lighting path, but must not emit after clipping.
+            tile.columns()[0] = new PredictionVoxySource.Column(List.of(
+                    new PredictionVoxySource.Run(0,256,Blocks.SEA_LANTERN.defaultBlockState())), "minecraft:plains");
+            source.put(tile);
+            source.window(-96,-160,82);
+            var window = PredictionVoxyHorizon.of(-96,-160,82);
+            long pos = VoxyPredictionBridge.position(3,-1,0,-1);
+            long[] expected = new long[32768];
+            long stone = mapper.map(Blocks.STONE.defaultBlockState(), "minecraft:plains");
+            long air = mapper.hasSkyLight() ? 15L << 56 : 0;
+            for (int z=0; z<32; z++) for (int x=0; x<32; x++) {
+                long cell = window.intersects(-256+x*8,-256+z*8,8) ? stone : air;
+                for (int y=0; y<32; y++) expected[y<<10 | z<<5 | x] = cell;
+            }
+            var data = dev.xantha.vss.compat.VoxySectionData.compactCopy(expected);
+            for (int face=0; face<6; face++) {
+                long[] plane = new long[1024];
+                data.copyFace(face, plane);
+                assertArrayEquals(plane, source.face(pos,mapper,face), "face=" + face);
+            }
+            assertArrayEquals(expected, source.section(pos,mapper));
+        }
+    }
+
+    @Test void sharedColumnSpansMatchIndependentColumnsOnEveryFaceAndSection() {
+        for(int lod=0;lod<=1;lod++) try(var shared=new PredictionVoxySource(); var scalar=new PredictionVoxySource()) {
+            var tile=ocean(1<<lod,35);
+            var dry=new PredictionVoxySource.Column(List.of(
+                    new PredictionVoxySource.Run(2,11,Blocks.DIRT.defaultBlockState())),"minecraft:plains");
+            var copies=tile.columns().clone();
+            for(int i=0;i<copies.length;i++) {
+                int x=i%tile.axis();
+                if(x==1 || x>=9 && x<17) tile.columns()[i]=dry;
+                var column=tile.columns()[i];
+                // One distinct identity per output cell forces the scalar path.
+                copies[i]=new PredictionVoxySource.Column(column.runs(),column.biome());
+            }
+            shared.put(tile);
+            scalar.put(new PredictionVoxySource.Tile(tile.key(),0,0,64,tile.axis(),tile.step(),copies,
+                    tile.features(),1024,true,0));
+            long pos=VoxyPredictionBridge.position(lod,0,0,0);
+            // Read faces before the full section can satisfy them from cache.
+            for(int face=0;face<6;face++)
+                assertArrayEquals(scalar.face(pos,SKY,face),shared.face(pos,SKY,face),"lod="+lod+", face="+face);
+            assertArrayEquals(scalar.section(pos,SKY),shared.section(pos,SKY),"lod="+lod);
         }
     }
 
@@ -944,4 +1025,47 @@ class PredictionVoxySourceTest {
         }
     }
 
+    @Test void localCaveEvidenceCannotOpenCoarserCellsAndTrueInteriorRemainsOpen() {
+        var base = new ClientColumnSample(72,72,0,PredictionMaterialPalette.grassBlockIndex(),0,0,0,0,
+                0,ClientColumnSample.FLAG_SURFACE_ONLY,0,PredictionMaterialPalette.dirtIndex(),
+                PredictionMaterialPalette.stoneIndex(),68,64,-64,-64);
+        var volume = PredictionColumnVolume.ofRuns(new int[]{-64,64,PredictionMaterialPalette.stoneIndex(),0,
+                68,72,PredictionMaterialPalette.stoneIndex(),0});
+        var profiled = PredictionExteriorColumns.withProfile(base,volume,-64,1);
+        for(int step:new int[]{1,2,4,8,16,32}) {
+            var runs=new ArrayList<PredictionVoxySource.Run>();
+            PredictionVoxySource.terrain(runs,profiled,step,-64);
+            boolean filled=runs.stream().anyMatch(r->r.bottom()<=65 && r.top()>65);
+            assertEquals(step>1,filled,"Only the measured footprint may retain local cave air, step="+step);
+            assertTrue(runs.stream().anyMatch(r->r.state().is(Blocks.GRASS_BLOCK) && r.top()==72));
+        }
+        var broad = PredictionExteriorColumns.withProfile(base,volume,-64,4);
+        for(int step:new int[]{1,2,4}) {
+            var runs=new ArrayList<PredictionVoxySource.Run>();PredictionVoxySource.terrain(runs,broad,step,-64);
+            assertFalse(runs.stream().anyMatch(r->r.bottom()<=65 && r.top()>65));
+        }
+        var runs=new ArrayList<PredictionVoxySource.Run>();
+        PredictionVoxySource.terrain(runs,volume.asSample(),32,-64);
+        assertFalse(runs.stream().anyMatch(r->r.bottom()<=65 && r.top()>65),"Full interior volumes retain genuine air at all LODs");
+    }
+
+
+    @Test void disjointColumnsNeverReachMaterialMapper() {
+        try (var source = new PredictionVoxySource()) {
+            var tile = ocean(1, 35);
+            var above = new PredictionVoxySource.Column(List.of(
+                    new PredictionVoxySource.Run(96, 110, Blocks.GOLD_BLOCK.defaultBlockState())), "minecraft:plains");
+            for (int z = 0; z < 32; z++) tile.columns()[z * tile.axis() + 10] = above;
+            source.put(tile);
+            VoxyPredictionBridge.Mapper mapper = (state, biome) -> {
+                assertFalse(state.is(Blocks.GOLD_BLOCK), "upper runs cannot contribute to this section");
+                return SKY.map(state, biome);
+            };
+            long pos = VoxyPredictionBridge.position(0, 0, 0, 0);
+            var cells = source.section(pos, mapper);
+            assertNotNull(cells);
+            assertNotEquals(cells[9], cells[10]);
+            assertEquals(cells[9], cells[11]);
+        }
+    }
 }

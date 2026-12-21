@@ -1,5 +1,6 @@
 package dev.xantha.vss.networking.payloads;
 
+import dev.xantha.vss.common.VSSConstants;
 import net.minecraft.network.FriendlyByteBuf;
 
 public record SessionConfigS2CPayload(
@@ -15,6 +16,16 @@ public record SessionConfigS2CPayload(
         boolean generationEnabled,
         long serverBandwidthLimit,
         long configRevision) {
+
+    public boolean sharedSyncWindow() {
+        return (serverCapabilities & VSSConstants.CAPABILITY_SHARED_SYNC_WINDOW) != 0;
+    }
+
+    public int disabledSyncBands() {
+        return (midSyncRateLimitPerTick == 0 ? 1 : 0) | (farSyncRateLimitPerTick == 0 ? 2 : 0)
+                | (distantSyncRateLimitPerTick == 0 ? 4 : 0);
+    }
+
     public static void encode(SessionConfigS2CPayload payload, FriendlyByteBuf buf) {
         buf.writeVarInt(payload.protocolVersion);
         buf.writeBoolean(payload.enabled);

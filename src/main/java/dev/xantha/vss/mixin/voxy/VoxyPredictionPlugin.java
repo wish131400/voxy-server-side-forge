@@ -1,5 +1,6 @@
 package dev.xantha.vss.mixin.voxy;
 
+import static org.objectweb.asm.Opcodes.*;
 import java.util.List;
 import java.util.Set;
 import org.objectweb.asm.tree.*;
@@ -73,6 +74,10 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
             try {
                 ClassNode render = MixinService.getService().getBytecodeProvider().getClassNode(target);
                 if (method(render, "currentFarPlane", "()F") || method(render, "getLodFarPlane", "()F")) return true;
+                if (calls(render, "setupViewport", ROOT + "client/core/VoxyRenderSystem", "computeProjectionMat",
+                        "(Lorg/joml/Matrix4fc;F)Lorg/joml/Matrix4f;")
+                        || calls(render, "setupViewport", ROOT + "client/core/VoxyRenderSystem", "computeProjectionMat",
+                        "(L" + ROOT + "client/core/RenderProperties;Lorg/joml/Matrix4fc;FF)Lorg/joml/Matrix4f;")) return true;
                 return render.methods.stream().filter(m -> m.name.equals("computeProjectionMat"))
                         .flatMap(m -> java.util.stream.StreamSupport.stream(m.instructions.spliterator(), false))
                         .anyMatch(i -> i instanceof LdcInsnNode ldc && Float.valueOf(48000F).equals(ldc.cst));
@@ -179,7 +184,36 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
         if(mixin.endsWith(".PredictionVoxyNeighborSourceMixin"))
             dev.xantha.vss.compat.VoxyFaceData.nativeLayoutVerified=supportsFaceLayout(node);
     }
+    // Forge has no MixinExtras dependency. Guard only the static logger call, not the node operation.
+    private static void guardNodeWarnings(ClassNode node) {
+        for (var method : node.methods) {
+            if ((method.access & ACC_STATIC) != 0) continue;
+            if (!(method.name.equals("updateChildSectionsInner") && method.desc.equals("(JIB)V")
+                    || method.name.equals("finishRequest") && method.desc.equals(
+                    "(ILme/cortex/voxy/client/core/rendering/hierachical/NodeChildRequest;)V"))) continue;
+            for (var insn : method.instructions.toArray()) {
+                if (!(insn instanceof MethodInsnNode call) || call.getOpcode() != INVOKESTATIC
+                        || !call.owner.equals("me/cortex/voxy/common/Logger") || !call.name.equals("warn")
+                        || !call.desc.equals("([Ljava/lang/Object;)V")) continue;
+                var log = new LabelNode();
+                var done = new LabelNode();
+                var guard = new InsnList();
+                guard.add(new InsnNode(DUP));
+                guard.add(new VarInsnNode(ALOAD, 0));
+                guard.add(new InsnNode(SWAP));
+                guard.add(new MethodInsnNode(INVOKESTATIC, "dev/xantha/vss/compat/VoxyPredictionBridge",
+                        "allowNodeWarning", "(Ljava/lang/Object;[Ljava/lang/Object;)Z", false));
+                guard.add(new JumpInsnNode(IFNE, log));
+                guard.add(new InsnNode(POP));
+                guard.add(new JumpInsnNode(GOTO, done));
+                guard.add(log);
+                method.instructions.insertBefore(call, guard);
+                method.instructions.insert(call, done);
+            }
+        }
+    }
     @Override public void postApply(String target, ClassNode node, String mixin, IMixinInfo info) {
+        if (mixin.endsWith(".PredictionVoxyNodeCommitMixin")) guardNodeWarnings(node);
         if (mixin.endsWith(".VoxyTraversalCapacityMixin")) {
             // Mutable resource handles are updated together on the render thread during growth.
             var handles = Set.of("idx2topNodeMapping", "topNodeIds", "scratchQueueA", "scratchQueueB");

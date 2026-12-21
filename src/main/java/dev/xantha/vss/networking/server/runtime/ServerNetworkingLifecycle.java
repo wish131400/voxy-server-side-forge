@@ -96,7 +96,7 @@ public final class ServerNetworkingLifecycle {
         if (lifecycleGuard.isStopping()) {
             return;
         }
-        persistentStore.flushDirtyIndexes(server);
+        persistentColumnWriter.flushIndexes(server);
         persistentColumnWriter.scheduleMaintenance(server);
         if (playerRegistry.isEmpty() && !chunky.hasActiveJob()) {
             releaseIdleMemory();
@@ -160,6 +160,7 @@ public final class ServerNetworkingLifecycle {
         if (idleMemoryReleased) {
             return;
         }
+        dev.xantha.vss.networking.server.hints.TerrainHintService.reset();
         generationService.releaseIdleMemory();
         DirtyColumnBroadcaster.clear();
         idleMemoryReleased = true;

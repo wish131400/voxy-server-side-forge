@@ -7,6 +7,8 @@ import dev.xantha.vss.common.processing.ColumnCoverage;
 import dev.xantha.vss.common.processing.EncodedColumnData;
 import dev.xantha.vss.common.processing.LodByteCompression;
 import dev.xantha.vss.config.VSSServerConfig;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -45,7 +47,6 @@ public final class PersistentColumnLodStore {
     private static final String CACHE_DIR = "vss-column-cache";
     private static final String COLUMN_EXTENSION = ".vcl";
     private static final String INDEX_FILE_NAME = "index.vci";
-    private static final long INDEX_FLUSH_INTERVAL_MILLIS = 500L;
 
     private final VSSServerConfig config;
     private final Map<RegionKey, RegionIndex> regionIndexes = new LinkedHashMap<>(128, 0.75F, true);
@@ -65,7 +66,6 @@ public final class PersistentColumnLodStore {
     private long indexMissSkips;
     private long indexEvictions;
     private long indexFlushes;
-    private long nextIndexFlushMillis;
     private volatile long nextCleanupMillis;
     private final java.util.concurrent.atomic.AtomicBoolean cleanupRunning = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile long nextExpiryMillis;
@@ -137,7 +137,7 @@ public final class PersistentColumnLodStore {
             return null;
         }
         try (InputStream fileIn = Files.newInputStream(path);
-             DataInputStream in = new DataInputStream(fileIn)) {
+             DataInputStream in = new DataInputStream(new BufferedInputStream(fileIn, 1024))) {
             IndexSlot header = readColumnHeader(in, cx, cz);
             if (header == null) {
                 misses++;
@@ -262,7 +262,7 @@ public final class PersistentColumnLodStore {
             try {
                 Files.createDirectories(path.getParent());
                 try (OutputStream fileOut = Files.newOutputStream(tmp);
-                    DataOutputStream out = new DataOutputStream(fileOut)) {
+                    DataOutputStream out = new DataOutputStream(new BufferedOutputStream(fileOut, 1024))) {
                     out.writeInt(FILE_MAGIC);
                     out.writeInt(FILE_VERSION_CURRENT);
                     out.writeInt(columnData.chunkX());
@@ -604,23 +604,23 @@ public final class PersistentColumnLodStore {
     }
 
     public void flushDirtyIndexes(MinecraftServer server) {
-        flushDirtyIndexes(server, false);
+        flushDirtyIndexes(server, PersistentColumnWriter.INDEX_BATCH);
     }
 
     public void flushDirtyIndexesBlocking(MinecraftServer server) {
-        flushDirtyIndexes(server, true);
+        flushDirtyIndexes(server, Integer.MAX_VALUE);
     }
 
-    private void flushDirtyIndexes(MinecraftServer server, boolean force) {
-        long now = System.currentTimeMillis();
+    void flushDirtyIndexes(MinecraftServer server, int limit) {
         Map<RegionKey, RegionIndex> pending;
         synchronized (this) {
-            if (dirtyRegionIndexes.isEmpty() || !force && now < nextIndexFlushMillis) {
-                return;
+            pending = new LinkedHashMap<>();
+            var entries = dirtyRegionIndexes.entrySet().iterator();
+            while (entries.hasNext() && pending.size() < limit) {
+                var entry = entries.next();
+                pending.put(entry.getKey(), entry.getValue());
+                entries.remove();
             }
-            pending = new LinkedHashMap<>(dirtyRegionIndexes);
-            dirtyRegionIndexes.clear();
-            nextIndexFlushMillis = now + INDEX_FLUSH_INTERVAL_MILLIS;
         }
         for (Map.Entry<RegionKey, RegionIndex> entry : pending.entrySet()) {
             RegionKey key = entry.getKey();
@@ -711,7 +711,7 @@ public final class PersistentColumnLodStore {
         return regionIndexes.size();
     }
 
-    private synchronized int dirtyRegionIndexCount() {
+    synchronized int dirtyRegionIndexCount() {
         return dirtyRegionIndexes.size();
     }
 
@@ -740,7 +740,7 @@ public final class PersistentColumnLodStore {
         }
 
         try (InputStream fileIn = Files.newInputStream(path);
-             DataInputStream in = new DataInputStream(fileIn)) {
+             DataInputStream in = new DataInputStream(new BufferedInputStream(fileIn, 32768))) {
             if (in.readInt() != INDEX_MAGIC
                     || in.readInt() != INDEX_VERSION_CURRENT
                     || in.readInt() != FILE_VERSION_CURRENT
@@ -788,7 +788,7 @@ public final class PersistentColumnLodStore {
         try {
             Files.createDirectories(path.getParent());
             try (OutputStream fileOut = Files.newOutputStream(tmp);
-                 DataOutputStream out = new DataOutputStream(fileOut)) {
+                 DataOutputStream out = new DataOutputStream(new BufferedOutputStream(fileOut, 32768))) {
                 out.writeInt(INDEX_MAGIC);
                 out.writeInt(INDEX_VERSION_CURRENT);
                 out.writeInt(FILE_VERSION_CURRENT);
@@ -883,7 +883,7 @@ public final class PersistentColumnLodStore {
     private IndexSlot readColumnHeader(Path path, int cx, int cz) {
         if (!Files.isRegularFile(path)) return null;
         try (InputStream fileIn = Files.newInputStream(path);
-             DataInputStream in = new DataInputStream(fileIn)) {
+             DataInputStream in = new DataInputStream(new BufferedInputStream(fileIn, 1024))) {
             return readColumnHeader(in, cx, cz);
         } catch (Exception e) {
             return null;
@@ -1168,7 +1168,11 @@ public final class PersistentColumnLodStore {
         }
     }
 
-    public record Entry(EncodedColumnData columnData) {
+    public record Entry(EncodedColumnData columnData, boolean fromMemory) {
+        public Entry(EncodedColumnData columnData) {
+            this(columnData, false);
+        }
+
         public long timestamp() {
             return columnData.columnStamp();
         }

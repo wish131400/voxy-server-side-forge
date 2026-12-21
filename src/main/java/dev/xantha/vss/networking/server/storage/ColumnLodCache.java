@@ -92,6 +92,10 @@ public final class ColumnLodCache implements dev.xantha.vss.api.column.ColumnCov
                 full ? State.VSS_OWNED : State.VSS_UNTOUCHED, owned));
     }
 
+    public synchronized Entry peek(ResourceKey<Level> dimension, int cx, int cz) {
+        return config.enableColumnCache ? entries.get(new Key(dimension.location(), cx, cz)) : null;
+    }
+
     public synchronized Entry get(ResourceKey<Level> dimension, int cx, int cz) {
         if (!config.enableColumnCache) {
             return null;
@@ -158,6 +162,8 @@ public final class ColumnLodCache implements dev.xantha.vss.api.column.ColumnCov
                 columnData.sectionYs(),
                 columnData.encodedCrc32c(),
                 effectivePreloaded, columnData.coverage()));
+        if (coverageView != null) dev.xantha.vss.networking.server.hints.TerrainHintService.observe(
+                dimension, columnData.chunkX(), columnData.chunkZ(), columnData.columnStamp(), false, columnData);
         publishCoverage(key, columnData);
         this.cachedBytes += sizeBytes;
         if (effectivePreloaded) {

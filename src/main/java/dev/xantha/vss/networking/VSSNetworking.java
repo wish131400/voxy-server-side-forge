@@ -1,5 +1,9 @@
 package dev.xantha.vss.networking;
 
+import dev.xantha.vss.networking.payloads.TerrainDemandC2SPayload;
+import dev.xantha.vss.networking.payloads.TerrainBatchS2CPayload;
+import dev.xantha.vss.networking.payloads.TerrainHintS2CPayload;
+import dev.xantha.vss.networking.payloads.LodAnchorS2CPayload;
 import dev.xantha.vss.common.VSSConstants;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload;
 import dev.xantha.vss.networking.payloads.WorldgenProfileFragmentS2CPayload;
@@ -141,6 +145,32 @@ public final class VSSNetworking {
                 .consumerMainThread((payload, context) -> DistExecutor.safeRunWhenOn(Dist.CLIENT,
                         () -> () -> dev.xantha.vss.client.prediction.PredictionTemplateRepository.receive(payload)))
                 .add();
+        CHANNEL.messageBuilder(TerrainDemandC2SPayload.class, id++, NetworkDirection.PLAY_TO_SERVER)
+                .encoder(TerrainDemandC2SPayload::encode)
+                .decoder(TerrainDemandC2SPayload::decode)
+                .consumerMainThread((payload, context) -> {
+                    ServerPlayer player = context.get().getSender();
+                    if (player != null) dev.xantha.vss.networking.server.hints.TerrainHintService.demand(player, payload);
+                })
+                .add();
+        CHANNEL.messageBuilder(TerrainBatchS2CPayload.class, id++, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(TerrainBatchS2CPayload::encode)
+                .decoder(TerrainBatchS2CPayload::decode)
+                .consumerMainThread((payload, context) -> DistExecutor.safeRunWhenOn(Dist.CLIENT,
+                        () -> () -> ClientPacketHandlers.handleTerrainBatch(payload)))
+                .add();
+        CHANNEL.messageBuilder(TerrainHintS2CPayload.class, id++, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(TerrainHintS2CPayload::encode)
+                .decoder(TerrainHintS2CPayload::decode)
+                .consumerMainThread((payload, context) -> DistExecutor.safeRunWhenOn(Dist.CLIENT,
+                        () -> () -> ClientPacketHandlers.handleTerrainHint(payload)))
+                .add();
+        CHANNEL.messageBuilder(LodAnchorS2CPayload.class, id++, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(LodAnchorS2CPayload::encode)
+                .decoder(LodAnchorS2CPayload::decode)
+                .consumerMainThread((payload, context) -> DistExecutor.safeRunWhenOn(Dist.CLIENT,
+                        () -> () -> ClientPacketHandlers.handleLodAnchor(payload)))
+                .add();
     }
 
     public static void sendToServer(Object payload) {
@@ -208,6 +238,18 @@ public final class VSSNetworking {
     }
 
     private static final class ClientPacketHandlers {
+        private static void handleTerrainBatch(TerrainBatchS2CPayload payload) {
+            dev.xantha.vss.networking.client.VSSClientNetworking.handleTerrainBatch(payload);
+        }
+
+        private static void handleTerrainHint(TerrainHintS2CPayload payload) {
+            dev.xantha.vss.networking.client.VSSClientNetworking.handleTerrainHint(payload);
+        }
+
+        private static void handleLodAnchor(LodAnchorS2CPayload payload) {
+            dev.xantha.vss.networking.client.VSSClientNetworking.handleLodAnchor(payload);
+        }
+
         private static void handleSessionConfig(SessionConfigS2CPayload payload, Supplier<NetworkEvent.Context> contextSupplier) {
             dev.xantha.vss.networking.client.VSSClientNetworking.handleSessionConfig(payload, contextSupplier);
         }

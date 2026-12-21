@@ -20,6 +20,21 @@ class OptionalClientNetworkingTest {
         }
     }
     @Test
+    void anchorRefreshIsIndependentOfRequestsAndTracksDimension() {
+        var state = new dev.xantha.vss.networking.server.state.PlayerRequestState();
+        state.setClientCapabilities(VSSConstants.CAPABILITY_VOXEL_COLUMNS);
+        assertFalse(state.supportsLodAnchor());
+        state.setClientCapabilities(VSSConstants.CAPABILITY_VOXEL_COLUMNS | VSSConstants.CAPABILITY_NEAR_GENERATION_ONLY);
+        assertTrue(state.supportsLodAnchor());
+        var overworld = net.minecraft.world.level.Level.OVERWORLD;
+        assertTrue(state.updateAnchor(overworld, 0, 0, 0));
+        assertFalse(state.updateAnchor(overworld, 0, 0, 19));
+        assertTrue(state.updateAnchor(overworld, 0, 0, 20));
+        assertTrue(state.updateAnchor(overworld, -1, 0, 21));
+        assertTrue(state.updateAnchor(net.minecraft.world.level.Level.NETHER, -1, 0, 22));
+    }
+
+    @Test
     void bothChannelDirectionsAcceptAbsentClientsButRejectIncompatibleInstalledVersions() throws Exception {
         var instanceField = net.minecraftforge.network.simple.SimpleChannel.class.getDeclaredField("instance");
         instanceField.setAccessible(true);

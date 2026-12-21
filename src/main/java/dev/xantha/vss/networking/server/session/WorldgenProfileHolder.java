@@ -2,7 +2,9 @@ package dev.xantha.vss.networking.server.session;
 
 import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.Level;
 
 /**
  * Server-side cache equivalent to the WorldgenSyncHolder.  Registry
@@ -11,7 +13,7 @@ import net.minecraft.server.MinecraftServer;
  */
 public final class WorldgenProfileHolder {
     private static MinecraftServer owner;
-    private static final java.util.LinkedHashMap<net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level>, WorldgenProfileS2CPayload>
+    private static final java.util.LinkedHashMap<ResourceKey<Level>, WorldgenProfileS2CPayload>
             payloads = new java.util.LinkedHashMap<>(8, .75f, true);
 
     private WorldgenProfileHolder() {
@@ -22,21 +24,14 @@ public final class WorldgenProfileHolder {
         return payloadFor(server, revision, null);
     }
     public static synchronized WorldgenProfileS2CPayload payloadFor(MinecraftServer server, long revision,
-            net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension) {
+            ResourceKey<Level> dimension) {
         if (server == null) {
             throw new IllegalArgumentException("server cannot be null");
         }
+        if (!server.isSameThread()) throw new IllegalStateException("Worldgen capture requires the server thread");
         if (owner != server) { payloads.clear(); owner = server; }
-        WorldgenProfileS2CPayload cached = payloads.get(dimension);
-        if (cached != null) {
-            if (cached.revision() != revision) {
-                // Rate/generation toggles change revision; only reload/clear changes worldgen inputs.
-                cached = new WorldgenProfileS2CPayload(cached.formatVersion(), cached.seed(), revision,
-                        cached.registriesCompression(), cached.registriesRawSize(), cached.registries(), cached.dimensions());
-                payloads.put(dimension, cached);
-            }
-            return cached;
-        }
+        WorldgenProfileS2CPayload cached = cachedFor(server, revision, dimension);
+        if (cached != null) return cached;
         long started = System.nanoTime();
         WorldgenProfileS2CPayload built = WorldgenProfileBuilder.build(server, revision, dimension);
         owner = server;
@@ -58,6 +53,20 @@ public final class WorldgenProfileHolder {
                 + ", generators " + generatorRaw + "->" + generatorWire + " B"
                 + ", total wire " + totalWire + " B (" + (totalWire / 1048576.0) + " MiB)");
         return built;
+    }
+
+    /** Lookup only: a handshake must never invoke registry codecs on a miss. */
+    static synchronized WorldgenProfileS2CPayload cachedFor(MinecraftServer server, long revision,
+                                                            ResourceKey<Level> dimension) {
+        if (owner != server) return null;
+        WorldgenProfileS2CPayload cached = payloads.get(dimension);
+        if (cached != null && cached.revision() != revision) {
+            // Rate/generation toggles change revision; only reload/clear changes worldgen inputs.
+            cached = new WorldgenProfileS2CPayload(cached.formatVersion(), cached.seed(), revision,
+                    cached.registriesCompression(), cached.registriesRawSize(), cached.registries(), cached.dimensions());
+            payloads.put(dimension, cached);
+        }
+        return cached;
     }
 
     public static synchronized void clear() {
