@@ -2,6 +2,8 @@ package dev.xantha.vss.networking;
 
 import dev.xantha.vss.networking.payloads.TerrainDemandC2SPayload;
 import dev.xantha.vss.networking.payloads.TerrainBatchS2CPayload;
+import dev.xantha.vss.networking.payloads.TerrainRegionC2SPayload;
+import dev.xantha.vss.networking.payloads.TerrainRegionS2CPayload;
 import dev.xantha.vss.networking.payloads.TerrainHintS2CPayload;
 import dev.xantha.vss.networking.payloads.LodAnchorS2CPayload;
 import dev.xantha.vss.common.VSSConstants;
@@ -171,13 +173,39 @@ public final class VSSNetworking {
                 .consumerMainThread((payload, context) -> DistExecutor.safeRunWhenOn(Dist.CLIENT,
                         () -> () -> ClientPacketHandlers.handleLodAnchor(payload)))
                 .add();
+        CHANNEL.messageBuilder(TerrainRegionC2SPayload.class, id++, NetworkDirection.PLAY_TO_SERVER)
+                .encoder(TerrainRegionC2SPayload::encode)
+                .decoder(TerrainRegionC2SPayload::decode)
+                .consumerMainThread((payload, context) -> {
+                    ServerPlayer player = context.get().getSender();
+                    if (player != null && supportsTerrainRegions(player)) dev.xantha.vss.networking.server.hints.TerrainHintService.region(player, payload);
+                })
+                .add();
+        CHANNEL.messageBuilder(TerrainRegionS2CPayload.class, id++, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(TerrainRegionS2CPayload::encode)
+                .decoder(TerrainRegionS2CPayload::decode)
+                .consumerMainThread((payload, context) -> DistExecutor.safeRunWhenOn(Dist.CLIENT,
+                        () -> () -> ClientPacketHandlers.handleTerrainRegion(payload)))
+                .add();
     }
 
     public static void sendToServer(Object payload) {
         CHANNEL.sendToServer(payload);
     }
 
+    private static boolean supportsWideTerrainRegions(ServerPlayer player) {
+        var state = VSSServerNetworking.terrainHintSession(player);
+        return state != null && state.supportsWideTerrainRegions();
+    }
+
+    private static boolean supportsTerrainRegions(ServerPlayer player) {
+        var state = VSSServerNetworking.terrainHintSession(player);
+        return state != null && state.supportsTerrainRegions() && CHANNEL.isRemotePresent(player.connection.connection);
+    }
+
     public static void sendToPlayer(ServerPlayer player, Object payload) {
+        if (payload instanceof SessionConfigS2CPayload config)
+            payload = config.negotiateTerrainRegions(supportsTerrainRegions(player), supportsWideTerrainRegions(player));
         if (payload instanceof WorldgenProfileS2CPayload profile) {
             WorldgenProfileTransfer.send(profile, part ->
                     CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), part));
@@ -238,6 +266,10 @@ public final class VSSNetworking {
     }
 
     private static final class ClientPacketHandlers {
+        private static void handleTerrainRegion(TerrainRegionS2CPayload payload) {
+            dev.xantha.vss.networking.client.VSSClientNetworking.handleTerrainRegion(payload);
+        }
+
         private static void handleTerrainBatch(TerrainBatchS2CPayload payload) {
             dev.xantha.vss.networking.client.VSSClientNetworking.handleTerrainBatch(payload);
         }

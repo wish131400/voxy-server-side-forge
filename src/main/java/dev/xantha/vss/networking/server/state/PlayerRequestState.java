@@ -357,6 +357,14 @@ public final class PlayerRequestState {
         return (clientCapabilities & VSSConstants.CAPABILITY_NEAR_GENERATION_ONLY) != 0;
     }
 
+    public synchronized boolean supportsWideTerrainRegions() {
+        return supportsTerrainRegions() && (clientCapabilities & VSSConstants.CAPABILITY_TERRAIN_WIDE) != 0;
+    }
+
+    public synchronized boolean supportsTerrainRegions() {
+        return supportsTerrainBatches() && (clientCapabilities & VSSConstants.CAPABILITY_TERRAIN_REGIONS) != 0;
+    }
+
     public synchronized boolean supportsTerrainBatches() {
         return supportsTerrainHints() && (clientCapabilities & dev.xantha.vss.common.VSSConstants.CAPABILITY_TERRAIN_BATCHES) != 0;
     }
