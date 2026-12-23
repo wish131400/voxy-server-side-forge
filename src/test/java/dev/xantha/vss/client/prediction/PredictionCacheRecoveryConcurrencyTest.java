@@ -180,13 +180,13 @@ class PredictionCacheRecoveryConcurrencyTest {
             var regions = shared.getClass().getDeclaredField("regions"); regions.setAccessible(true); regions.set(shared, storage);
             var first = new AtomicBoolean(true);
             doAnswer(call -> {
-                byte[] result = (byte[]) call.callRealMethod();
+                @SuppressWarnings("unchecked") var result = (Map<PredictionDiskCache.Key, byte[]>) call.callRealMethod();
                 if (first.compareAndSet(true, false)) {
                     entered.countDown();
                     assertTrue(release.await(10, TimeUnit.SECONDS));
                 }
                 return result;
-            }).when(storage).header(key);
+            }).when(storage).headers(argThat(keys -> keys.contains(key)));
         }
         @Override public void close() { release.countDown(); }
     }

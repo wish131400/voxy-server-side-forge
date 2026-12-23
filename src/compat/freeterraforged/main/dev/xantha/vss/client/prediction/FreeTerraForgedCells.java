@@ -49,6 +49,22 @@ final class FreeTerraForgedCells implements AutoCloseable {
 
     boolean tiled() { return tiled; }
 
+    // Probe the optional non-generating lookup contract once, never on the sampling path.
+    boolean supportsSparsePreview() {
+        try {
+            if (tiled || FreeTerraForgedVariant.fromClass(context.getClass()) != FreeTerraForgedVariant.CURRENT) return false;
+            var loader = context.getClass().getClassLoader();
+            String prefix = FreeTerraForgedVariant.CURRENT.worldgenClass("cell.");
+            Class<?> cell = loader.loadClass(prefix + "Cell");
+            Class<?> world = loader.loadClass(prefix + "heightmap.WorldLookup");
+            return cache.getClass().getMethod("getExistingFilteredCell", int.class, int.class).getReturnType() == cell
+                    && world.getMethod("applyCell", cell, int.class, int.class, boolean.class, boolean.class)
+                            .getReturnType() == boolean.class;
+        } catch (ReflectiveOperationException | LinkageError | SecurityException unavailable) {
+            return false;
+        }
+    }
+
     Object cellAt(int x, int z) {
         try {
             Object storage = readStorage(x, z);
