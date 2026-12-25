@@ -6,6 +6,8 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import dev.xantha.vss.compat.CuriosCompat;
 import dev.xantha.vss.common.VSSConstants;
 import dev.xantha.vss.common.VSSLogger;
+import dev.xantha.vss.networking.dynamic.DynamicFrame;
+import dev.xantha.vss.networking.FarMountPolicy;
 import dev.xantha.vss.networking.payloads.FarPlayersS2CPayload;
 import io.netty.buffer.Unpooled;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -50,6 +52,7 @@ import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.client.event.RenderPlayerEvent;
 import net.minecraftforge.entity.IEntityAdditionalSpawnData;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.network.NetworkEvent;
 import org.lwjgl.opengl.GL11;
@@ -73,6 +76,7 @@ public final class FarPlayerClientRenderer {
     private static final ResourceLocation NORTHSTAR_ROCKET_CONTRAPTION = ResourceLocation.fromNamespaceAndPath("northstar", "rocket_contraption");
     private static final Map<UUID, FarPlayerState> FAR_PLAYERS = new HashMap<>();
     private static final Map<VehicleKey, FarVehicleState> FAR_VEHICLES = new HashMap<>();
+    static final VehicleRenderFrame VEHICLE_FRAME = new VehicleRenderFrame();
     private static final Set<ResourceLocation> FAILED_VEHICLE_TYPES = new HashSet<>();
     private static final Set<FarVehicleState> TICKED_VEHICLES = new HashSet<>();
     private static final Set<FarVehicleState> UPDATED_VEHICLES = new HashSet<>();
@@ -129,7 +133,21 @@ public final class FarPlayerClientRenderer {
         maybeLogClientDiagnostics(payload.entries(), now);
     }
 
+    @SubscribeEvent
+    public static void onVehicleJoin(net.minecraftforge.event.entity.EntityJoinLevelEvent event) {
+        if (event.getLevel() instanceof ClientLevel && dev.xantha.vss.config.VSSClientConfig.CONFIG.farDynamicRendering
+                && dev.xantha.vss.networking.dynamic.DynamicSync.isVehicle(event.getEntity().getClass()))
+            WarfareAnimation.keepTicking(event.getEntity().getType());
+    }
+
+    @SubscribeEvent
+    public static void onVehicleWorldUnload(net.minecraftforge.event.level.LevelEvent.Unload event) {
+        if (event.getLevel() instanceof ClientLevel) WarfareAnimation.releaseTicking();
+    }
+
     public static void clear() {
+        VEHICLE_FRAME.clear();
+        DynamicRenderer.reset();
         for (FarPlayerState state : FAR_PLAYERS.values()) {
             state.removeAll();
         }
@@ -211,11 +229,33 @@ public final class FarPlayerClientRenderer {
         markRenderBlockIndexDirty();
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onRenderLevel(RenderLevelStageEvent event) {
-        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_ENTITIES) {
-            renderFarPlayers(event);
-        }
+        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_SOLID_BLOCKS)
+            DynamicRenderer.prepare(event);
+        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_ENTITIES)
+            VEHICLE_FRAME.clear();
+    }
+
+    // The optional native renderer runs at NORMAL. Let its actual dispatch decide ownership
+    // before drawing a dynamic proxy, then render the riders and any remaining mounts.
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void renderAfterNativeEntities(RenderLevelStageEvent event) {
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES) return;
+        DynamicRenderer.render(event);
+        renderFarPlayers(event);
+    }
+
+    public static void recordNativeDraw(Entity entity, Vec3 position, float yaw) {
+        if (entity.level() != Minecraft.getInstance().level) return;
+        ResourceLocation type = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+        if (type != null) VEHICLE_FRAME.nativeDraw(entity.getId(), type, position, yaw);
+    }
+
+    static Entity sharedVehicle(int id, ResourceLocation type) {
+        FarVehicleState state = FAR_VEHICLES.get(new VehicleKey(id, type));
+        return state != null && !state.externalEntity && state.level == Minecraft.getInstance().level
+                && state.isPassengerReady() ? state.entity() : null;
     }
 
     private static void renderFarPlayers(RenderLevelStageEvent event) {
@@ -255,13 +295,13 @@ public final class FarPlayerClientRenderer {
         }
     }
 
-    private static boolean hasVanillaPlayer(ClientLevel level, UUID uuid, int vssEntityId) {
+    private static AbstractClientPlayer vanillaPlayer(ClientLevel level, UUID uuid, int vssEntityId) {
         for (AbstractClientPlayer player : level.players()) {
-            if (uuid.equals(player.getUUID()) && player.getId() != vssEntityId) {
-                return true;
+            if (uuid.equals(player.getUUID()) && player.getId() != vssEntityId && !player.isRemoved()) {
+                return player;
             }
         }
-        return false;
+        return null;
     }
 
     private static int farPlayerEntityId(UUID uuid) {
@@ -442,6 +482,7 @@ public final class FarPlayerClientRenderer {
         private FarPlayersS2CPayload.Entry lastEntry;
         private boolean levelResetRequested;
         private boolean removalRequested;
+        private boolean nativeSeat;
 
         private FarPlayerState(FarPlayersS2CPayload.Entry entry) {
             this.uuid = entry.uuid();
@@ -483,6 +524,7 @@ public final class FarPlayerClientRenderer {
             }
 
             lastEntry = entry;
+            nativeSeat = FarMountPolicy.hasNativeSeat(entry.vehicles());
             lastSeenNanos = now;
         }
 
@@ -500,8 +542,7 @@ public final class FarPlayerClientRenderer {
             if (level != currentLevel) {
                 return true;
             }
-            return hasVanillaPlayer(currentLevel, uuid, entityId)
-                    && isInsideVanillaHandoffRange(localPlayer);
+            return shouldUseVanillaPlayer(currentLevel, localPlayer);
         }
 
         private void ensureEntityState(ClientLevel currentLevel) {
@@ -511,7 +552,7 @@ public final class FarPlayerClientRenderer {
                 player = null;
             }
 
-            if (isInsideVanillaHandoffRange(currentLevel)) {
+            if (shouldUseVanillaPlayer(currentLevel, Minecraft.getInstance().player)) {
                 removePlayerEntity();
                 return;
             }
@@ -534,7 +575,7 @@ public final class FarPlayerClientRenderer {
             if (lastEntry == null) {
                 return;
             }
-            if (isInsideVanillaHandoffRange(currentLevel) && !hasNorthstarRocket(lastEntry.vehicles())) {
+            if (shouldUseVanillaPlayer(currentLevel, Minecraft.getInstance().player) && !hasNorthstarRocket(lastEntry.vehicles())) {
                 removeAll();
                 return;
             }
@@ -616,17 +657,16 @@ public final class FarPlayerClientRenderer {
             }
         }
 
-        private boolean isInsideVanillaHandoffRange(ClientLevel currentLevel) {
-            LocalPlayer localPlayer = Minecraft.getInstance().player;
-            if (localPlayer == null || !hasVanillaPlayer(currentLevel, uuid, entityId)) {
+        private boolean shouldUseVanillaPlayer(ClientLevel currentLevel, LocalPlayer localPlayer) {
+            AbstractClientPlayer tracked = vanillaPlayer(currentLevel, uuid, entityId);
+            if (tracked == null || localPlayer == null) {
                 return false;
             }
-            return isInsideVanillaHandoffRange(localPlayer);
-        }
-
-        private boolean isInsideVanillaHandoffRange(LocalPlayer localPlayer) {
-            return horizontalDistanceSqr(localPlayer.getX(), localPlayer.getZ(), targetX, targetZ) <= VANILLA_HANDOFF_RELEASE_DISTANCE_SQR
+            Entity mount = tracked.getVehicle();
+            ResourceLocation mountedType = mount == null ? null : BuiltInRegistries.ENTITY_TYPE.getKey(mount.getType());
+            boolean close = horizontalDistanceSqr(localPlayer.getX(), localPlayer.getZ(), targetX, targetZ) <= VANILLA_HANDOFF_RELEASE_DISTANCE_SQR
                     && Math.abs(localPlayer.getY() - targetY) <= VANILLA_HANDOFF_RELEASE_VERTICAL_BLOCKS;
+            return FarMountPolicy.preferTrackedRider(close, mountedType, nativeSeat);
         }
 
         private boolean hasNorthstarRocket(FarPlayersS2CPayload.VehicleSnapshot[] snapshots) {
@@ -671,21 +711,31 @@ public final class FarPlayerClientRenderer {
                 Set<FarVehicleState> renderedVehicles) {
             manualFarPlayerRender = true;
             try {
-                if (!isRenderVehicleChainReady()) {
-                    return;
-                }
-                for (int i = vehicles.size() - 1; i >= 0; i--) {
-                    FarVehicleState vehicle = vehicles.get(i);
-                    if (renderedVehicles.add(vehicle)) {
-                        vehicle.renderManually(poseStack, buffers, partialTick, cameraPosition);
+                boolean chainReady = isRenderVehicleChainReady();
+                if (chainReady) {
+                    for (int i = vehicles.size() - 1; i >= 0; i--) {
+                        FarVehicleState vehicle = vehicles.get(i);
+                        if (renderedVehicles.add(vehicle)) {
+                            vehicle.renderManually(poseStack, buffers, partialTick, cameraPosition);
+                        }
                     }
                 }
-                if (player == null || player.isRemoved() || !isRenderPassengerChainReady()) {
-                    return;
+                if (player == null || player.isRemoved()) return;
+                Vec3 seat = renderedSeat();
+                if (!chainReady || !isRenderPassengerChainReady()) {
+                    // During a handoff, full vehicle NBT can trail the seat snapshot. Draw only
+                    // an unattached rider at a confirmed seat. Never use an unready proxy.
+                    if (seat == null || player.isPassenger() || vehicles.size() != 1
+                            || !"superbwarfare".equals(vehicles.get(0).key().entityTypeId().getNamespace())) return;
                 }
                 double renderX = Mth.lerp(partialTick, player.xOld, player.getX());
                 double renderY = Mth.lerp(partialTick, player.yOld, player.getY());
                 double renderZ = Mth.lerp(partialTick, player.zOld, player.getZ());
+                if (seat != null) {
+                    renderX = seat.x;
+                    renderY = seat.y;
+                    renderZ = seat.z;
+                }
                 float renderYaw = Mth.rotLerp(partialTick, player.yRotO, player.getYRot());
                 Minecraft.getInstance().getEntityRenderDispatcher().render(
                         player,
@@ -733,6 +783,22 @@ public final class FarPlayerClientRenderer {
                 passenger = vehicle;
             }
             return true;
+        }
+
+        private Vec3 renderedSeat() {
+            if (vehicles.isEmpty() || lastEntry == null || lastEntry.vehicles() == null) return null;
+            for (int i = 0; i < vehicles.size() && i < lastEntry.vehicles().length; i++) {
+                FarPlayersS2CPayload.VehicleSnapshot mount = lastEntry.vehicles()[i];
+                VehicleKey key = vehicles.get(i).key();
+                if (mount == null || key.sourceEntityId() != mount.sourceEntityId()
+                        || !key.entityTypeId().equals(mount.entityTypeId())) break;
+                VehicleRenderFrame.Draw draw = VEHICLE_FRAME.find(key.sourceEntityId(), key.entityTypeId());
+                if (draw != null) {
+                    return draw.seat(lastEntry.x() - mount.x(), lastEntry.y() - mount.y(),
+                            lastEntry.z() - mount.z(), mount.yaw());
+                }
+            }
+            return null;
         }
 
         private void removeAll() {
@@ -921,7 +987,9 @@ public final class FarPlayerClientRenderer {
                 FarPlayersS2CPayload.VehicleSnapshot[] snapshots,
                 long now,
                 Set<FarVehicleState> updatedVehicles) {
-            if (snapshots == null || snapshots.length == 0) {
+            // Legacy servers may include a Pokemon. Release any previous mount
+            // before creating or borrowing a vehicle, and interpolate the rider alone.
+            if (nativeSeat || snapshots == null || snapshots.length == 0) {
                 removeVehicles();
                 return;
             }
@@ -1517,7 +1585,31 @@ public final class FarPlayerClientRenderer {
             }
         }
 
+        private boolean alreadyRendered(float partialTick, Vec3 cameraPosition) {
+            int id = key.sourceEntityId();
+            ResourceLocation type = key.entityTypeId();
+            if (VEHICLE_FRAME.find(id, type) != null) return true;
+            if (!"superbwarfare".equals(type.getNamespace())) return false;
+            // Real tracking can resume in between two passenger snapshots.
+            Entity real = level.getEntity(id);
+            if (real != null && !real.isRemoved() && type.equals(BuiltInRegistries.ENTITY_TYPE.getKey(real.getType()))) {
+                VEHICLE_FRAME.recordDraw(id, type, new Vec3(
+                        Mth.lerp(partialTick, real.xOld, real.getX()),
+                        Mth.lerp(partialTick, real.yOld, real.getY()),
+                        Mth.lerp(partialTick, real.zOld, real.getZ())),
+                        Mth.rotLerp(partialTick, real.yRotO, real.getYRot()));
+                return true;
+            }
+            if (!VEHICLE_FRAME.needsCacheFallback()) return false;
+            WarfareCache.Sample nativeSample = WarfareCache.sample(level, id, DynamicFrame.VEHICLE, type, cameraPosition);
+            if (nativeSample == null || !nativeSample.draws()) return false;
+            Entity nativeEntity = nativeSample.entity();
+            VEHICLE_FRAME.recordDraw(id, type, nativeEntity.position(), nativeEntity.getYRot());
+            return true;
+        }
+
         private void renderManually(PoseStack poseStack, MultiBufferSource.BufferSource buffers, float partialTick, Vec3 cameraPosition) {
+            if (level != null && alreadyRendered(partialTick, cameraPosition)) return;
             if (!isPassengerReady()) {
                 return;
             }
@@ -1538,6 +1630,10 @@ public final class FarPlayerClientRenderer {
                     poseStack,
                     buffers,
                     entityLight(vehicle));
+            if ("superbwarfare".equals(key.entityTypeId().getNamespace())) {
+                VEHICLE_FRAME.recordDraw(key.sourceEntityId(), key.entityTypeId(), new Vec3(renderX, renderY, renderZ),
+                        Mth.rotLerp(partialTick, vehicle.yRotO, vehicle.getYRot()));
+            }
         }
 
         private boolean isAtBlockPos(BlockPos pos) {

@@ -14,6 +14,9 @@ import dev.xantha.vss.networking.payloads.BatchChunkRequestC2SPayload;
 import dev.xantha.vss.networking.payloads.BatchResponseS2CPayload;
 import dev.xantha.vss.networking.payloads.CancelRequestC2SPayload;
 import dev.xantha.vss.networking.payloads.DirtyColumnsS2CPayload;
+import dev.xantha.vss.networking.dynamic.DynamicFrame;
+import dev.xantha.vss.networking.dynamic.DynamicSync;
+import dev.xantha.vss.networking.dynamic.WarfareReceipt;
 import dev.xantha.vss.networking.payloads.FarPlayersS2CPayload;
 import dev.xantha.vss.networking.payloads.HandshakeC2SPayload;
 import dev.xantha.vss.networking.payloads.HandshakeRequestS2CPayload;
@@ -187,6 +190,17 @@ public final class VSSNetworking {
                 .consumerMainThread((payload, context) -> DistExecutor.safeRunWhenOn(Dist.CLIENT,
                         () -> () -> ClientPacketHandlers.handleTerrainRegion(payload)))
                 .add();
+        CHANNEL.messageBuilder(DynamicFrame.class, id++, NetworkDirection.PLAY_TO_CLIENT)
+                .encoder(DynamicFrame::encode)
+                .decoder(DynamicFrame::decode)
+                .consumerMainThread((payload, context) -> DistExecutor.safeRunWhenOn(Dist.CLIENT,
+                        () -> () -> ClientPacketHandlers.handleDynamic(payload)))
+                .add();
+        CHANNEL.messageBuilder(WarfareReceipt.class, id++, NetworkDirection.PLAY_TO_SERVER)
+                .encoder(WarfareReceipt::encode)
+                .decoder(WarfareReceipt::decode)
+                .consumerMainThread((payload, context) -> DynamicSync.receipt(context.get().getSender(), payload))
+                .add();
     }
 
     public static void sendToServer(Object payload) {
@@ -296,6 +310,10 @@ public final class VSSNetworking {
 
         private static void handleVoxelColumn(VoxelColumnS2CPayload payload, Supplier<NetworkEvent.Context> contextSupplier) {
             dev.xantha.vss.networking.client.VSSClientNetworking.handleVoxelColumn(payload, contextSupplier);
+        }
+
+        private static void handleDynamic(DynamicFrame frame) {
+            dev.xantha.vss.networking.client.DynamicRenderer.accept(frame);
         }
 
         private static void handleFarPlayers(FarPlayersS2CPayload payload, Supplier<NetworkEvent.Context> contextSupplier) {

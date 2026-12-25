@@ -111,9 +111,6 @@ class PredictionExactCoverageIndexTest {
         return (Set<Long>) field.get(manager);
     }
     private static long pack(int x, int z) throws Exception {
-        // Forge mixes the column key before storing it in its concurrent sets.
-        var method = PredictionTileManager.class.getDeclaredMethod("cellSetKey", int.class, int.class);
-        method.setAccessible(true);
-        return (long) method.invoke(null, x, z);
+        return ((long) x << 32) | (z & 0xffffffffL);
     }
 }
