@@ -20,8 +20,14 @@ final class PredictionSnowCover {
     }
 
     static Tile preview(Tile raw, ClientColumnSample[] samples, ClientTerrainSampler sampler, BooleanSupplier current) {
+        return preview(raw, samples, sampler, current, PredictionSeasons.snow(raw.key().dimension()));
+    }
+
+    static Tile preview(Tile raw, ClientColumnSample[] samples, ClientTerrainSampler sampler, BooleanSupplier current,
+                        PredictionSeasons.Snow season) {
         checkCurrent(current);
-        if (raw.surfaceComplete() && !raw.approximateDecorations()) return raw;
+        boolean vanilla = !raw.surfaceComplete() || raw.approximateDecorations();
+        if (!vanilla && season.values().isEmpty()) return raw;
         int axis = raw.axis(), stride = axis + 1;
         if (samples == null || samples.length != stride * stride) return raw;
         var indices = sampler.cacheBiomeIndices();
@@ -51,7 +57,9 @@ final class PredictionSnowCover {
                 if (index < 0) continue;
                 // A biome hook may block on terrain. Never start another lookup for a stale tile.
                 checkCurrent(current);
-                if (!sampler.snowAt(index, pos.set(bx, y, bz))) continue;
+                pos.set(bx, y, bz);
+                var weather = season.values().get(lastBiome);
+                if (!(weather != null && weather.covers(pos)) && !(vanilla && sampler.snowAt(index, pos))) continue;
                 var replacement = covered == null ? null : covered.get(column);
                 if (replacement == null) {
                     replacement = cover(column, y);

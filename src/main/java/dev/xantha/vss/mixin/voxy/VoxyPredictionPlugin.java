@@ -222,7 +222,39 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
             }
         }
     }
+    static void seasonalTints(ClassNode node) {
+        for (var method : node.methods) for (var insn : method.instructions.toArray()) {
+            if (insn instanceof MethodInsnNode call && call.getOpcode() == INVOKEINTERFACE
+                    && call.owner.equals("net/minecraft/world/level/ColorResolver")
+                    && call.desc.equals("(Lnet/minecraft/world/level/biome/Biome;DD)I")) {
+                method.instructions.set(call, new MethodInsnNode(INVOKESTATIC,
+                        "dev/xantha/vss/client/prediction/PredictionSeasons", "resolve",
+                        "(L" + call.owner + ";" + call.desc.substring(1), false));
+            }
+        }
+    }
+
+    static void scopeBumblezone(ClassNode node) {
+        String root = "com/telepathicgrunt/the_bumblezone/worldgen/dimension/";
+        for (var method : node.methods) {
+            if (method.name.equals("<clinit>")) continue;
+            for (var insn : method.instructions.toArray()) {
+                if (!(insn instanceof FieldInsnNode field) || field.getOpcode() != GETSTATIC) continue;
+                String hook;
+                if (field.owner.equals(root + "BiomeRegistryHolder") && field.name.equals("BIOME_REGISTRY")
+                        && field.desc.equals("Lnet/minecraft/core/Registry;")) hook = "registry";
+                else if (field.owner.equals(root + "BiomeInfluencedNoiseSampler")
+                        && field.name.equals("CACHED_INFLUENCE_RESULT") && field.desc.equals("Ljava/util/Map;")) hook = "cache";
+                else continue;
+                method.instructions.insert(field, new MethodInsnNode(INVOKESTATIC,
+                        "dev/xantha/vss/client/prediction/BumblezoneContext", hook, "(" + field.desc + ")" + field.desc, false));
+            }
+        }
+    }
+
     @Override public void postApply(String target, ClassNode node, String mixin, IMixinInfo info) {
+        if (mixin.endsWith(".SeasonalBiomeTintMixin")) seasonalTints(node);
+        if (mixin.endsWith(".BumblezoneRegistryMixin")) scopeBumblezone(node);
         if (mixin.endsWith(".PredictionVoxyNodeCommitMixin")) guardNodeWarnings(node);
         if (mixin.endsWith(".VoxyTraversalCapacityMixin")) {
             // Mutable resource handles are updated together on the render thread during growth.

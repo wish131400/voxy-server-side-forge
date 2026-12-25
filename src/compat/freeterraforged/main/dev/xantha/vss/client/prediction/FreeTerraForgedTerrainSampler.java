@@ -20,7 +20,7 @@ final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implement
     // Neighbouring tiles and their refinement grids revisit these small, surface-only samples.
     private final FreeTerraForgedSamples previewSamples = new FreeTerraForgedSamples(32768);
     private volatile FreeTerraForgedExterior exterior;
-    private boolean closed;
+    private volatile boolean closed;
 
     FreeTerraForgedTerrainSampler(DimensionProfile profile, NoiseBasedChunkGenerator generator,
             RandomState randomState, LevelHeightAccessor heights,
@@ -73,6 +73,22 @@ final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implement
         return FreeTerraForgedDensity.coarse(false, () -> exterior().sample(xs, zs, step, bottoms, tops, count, valid));
     }
 
+    @Override SamplingScope terrainRequest() {
+        var surface = super.terrainRequest();
+        if (cells == null) return surface;
+        var region = cells.request();
+        return () -> { try { region.close(); } finally { surface.close(); } };
+    }
+
+    @Override ClientColumnSample retainAfterCapture(ClientColumnSample sample) {
+        // Captures, area mips and city summaries belong to mutable inputs. Seed-only
+        // surfaces and their sampled occupancy remain valid within this sampler.
+        // Enrichment still visits new cliffs and floods from retained overhangs.
+        return sample == null || sample.captured() || !sample.reusableFor(false)
+                || sample.floating() || PredictionExteriorColumns.interiorVolume(sample)
+                ? null : sample;
+    }
+
     private final java.util.concurrent.atomic.LongAdder surfaceRuleNanos = new java.util.concurrent.atomic.LongAdder();
 
     @Override java.util.Map<String, ?> samplingPerformance() {
@@ -80,13 +96,15 @@ final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implement
                 "sparse", sparseSamples == null ? java.util.Map.of() : sparseSamples.performanceSnapshot(),
                 "exact", exactSamples.performanceSnapshot(), "preview", previewSamples.performanceSnapshot(),
                 "filteredStorage", cells == null ? java.util.Map.of() : cells.performanceSnapshot(),
+                "taskChunks", cells == null ? java.util.Map.of() : cells.requestPerformance(),
                 "columnSurfaceRuleNanos", surfaceRuleNanos.sum()));
     }
 
     @Override String densityCompilerDiagnostics() {
         var active = exterior;
         return super.densityCompilerDiagnostics() + ",ftfExterior={" + (active == null ? "state=idle" : active.diagnostics()) + "}"
-                + ",ftfSamples={" + exactSamples.diagnostics() + "},ftfPreviews={" + previewSamples.diagnostics() + "}";
+                + ",ftfSamples={" + exactSamples.diagnostics() + "},ftfPreviews={" + previewSamples.diagnostics() + "}"
+                + ",ftfRegions={" + (cells == null ? "state=idle" : cells.diagnostics()) + "}";
     }
 
     @Override public int surfaceY(int x, int z) { prepare(x, z); return super.surfaceY(x, z); }

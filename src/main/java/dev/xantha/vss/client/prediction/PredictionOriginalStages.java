@@ -35,6 +35,7 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
     private final ClientTerrainSampler source;
     private final LevelHeightAccessor heights;
     private final ChunkGenerator terrainGenerator;
+    private final BumblezoneContext hive;
     private final boolean columnsOnly, sparsePreview;
     private final Method noise, surface;
     private final StructureManager structures;
@@ -55,9 +56,11 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
         heights = LevelHeightAccessor.create(profile().minY(), profile().height());
         var capabilities = GeneratorStageCapabilities.inspect(generatorContext().getClass());
         if (!capabilities.isolated()) throw new IllegalArgumentException("Generator requires a world/region stage context");
-        columnsOnly = terrainGenerator == generatorContext() && capabilities.columns() && !capabilities.terrain();
+        hive = GeneratorStageCapabilities.bumblezone(terrainGenerator.getClass())
+                ? new BumblezoneContext(decorationAccess().registryOrThrow(Registries.BIOME), terrainGenerator.getClass()) : null;
+        columnsOnly = hive != null || terrainGenerator == generatorContext() && capabilities.columns() && !capabilities.terrain();
         // These generators expose their base terrain directly through the column API.
-        sparsePreview = terrainGenerator != generatorContext()
+        sparsePreview = hive != null || terrainGenerator != generatorContext()
                 || terrainGenerator.getClass().getName().startsWith("com.legacy.blue_skies.world.");
         noise = Arrays.stream(ChunkGenerator.class.getMethods()).filter(m ->
                 CompletableFuture.class.isAssignableFrom(m.getReturnType())
@@ -86,7 +89,28 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
         if (terrainFailure != null) throw new IllegalStateException("Original terrain stage unavailable; use authoritative LOD", terrainFailure);
     }
 
+    @Override int surfaceColorForLod(int x, int y, int z, boolean preview) {
+        return super.surfaceColorForLod(x, y, z, preview && hive == null);
+    }
+    @Override int foliageColorForLod(int x, int y, int z, boolean preview) {
+        return super.foliageColorForLod(x, y, z, preview && hive == null);
+    }
+    @Override int waterTintForLod(int x, int y, int z, boolean preview) {
+        return super.waterTintForLod(x, y, z, preview && hive == null);
+    }
+
+    @Override net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> noiseBiome(int x, int y, int z) {
+        if (hive == null) return super.noiseBiome(x, y, z);
+        synchronized (this) {
+            try (var ignored = hive.enter()) { return super.noiseBiome(x, 0, z); }
+        }
+    }
+
     private synchronized ProtoChunk chunk(int x, int z) {
+        try (var ignored = hive == null ? null : hive.enter()) { return buildChunk(x, z); }
+    }
+
+    private ProtoChunk buildChunk(int x, int z) {
         active();
         ChunkPos pos = new ChunkPos(x >> 4, z >> 4);
         var cached = chunks.get(((long)(x >> 4) << 32 | (z >> 4) & 0xffffffffL));
@@ -157,7 +181,10 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
             else if (type == StructureManager.class) args[i] = structures;
             else if (type == ChunkAccess.class) args[i] = chunk;
             else if (type == WorldGenerationContext.class) args[i] = new WorldGenerationContext(generator, heights);
-            else if (type == BiomeManager.class) args[i] = new BiomeManager(this::noiseBiome, BiomeManager.obfuscateSeed(profile().seed()));
+            else if (type == BiomeManager.class) {
+                var base = new BiomeManager(this::noiseBiome, hive == null ? BiomeManager.obfuscateSeed(profile().seed()) : profile().seed());
+                args[i] = hive == null ? base : hive.surface(base, biomeSourceContext());
+            }
             else if (type == net.minecraft.core.Registry.class) args[i] = decorationAccess().registryOrThrow(Registries.BIOME);
             else throw new IllegalArgumentException("Unsupported original stage parameter: " + type.getName());
         }
@@ -214,8 +241,10 @@ final class PredictionOriginalStages extends ClientTerrainSampler {
     }
     private synchronized ClientColumnSample previewColumn(int x, int z) {
         active();
-        var column = terrainGenerator.getBaseColumn(x, z, heights, randomStateContext());
-        return sampleVolume(x, z, volume(column::getBlock));
+        try (var ignored = hive == null ? null : hive.enter()) {
+            var column = terrainGenerator.getBaseColumn(x, z, heights, randomStateContext());
+            return sampleVolume(x, z, volume(column::getBlock));
+        }
     }
     @Override int previewSurfaceY(int x, int z) { return samplePreview(x, z).surfaceY(); }
     @Override public int surfaceY(int x, int z) { return sample(x, z).surfaceY(); }

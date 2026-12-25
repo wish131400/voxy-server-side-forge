@@ -3,7 +3,8 @@ package dev.xantha.vss.client.prediction;
 /** Immutable geometry with CPU provenance. Publication may adopt an equivalent canonical payload. */
 public final class PredictionVoxelData {
     volatile PredictionVoxySource.Tile voxyTile;
-    PredictionVoxySource.Tile snowPreview;
+    volatile PredictionVoxySource.Tile snowPreview;
+    volatile PredictionSeasons.Snow season;
     PredictionVoxySource.Tile displayTerrain() { return snowPreview == null ? voxyTile : snowPreview; }
     PredictionParentLod.Proof parentLod;
     // Decoration-only publications share the terrain provenance without retaining old sample arrays.

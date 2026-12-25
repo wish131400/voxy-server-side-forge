@@ -385,6 +385,7 @@ public final class ClientPredictionState {
     public static void tick() {
         VoxyPredictionBridge.updatePredictionState();
         Minecraft current = Minecraft.getInstance();
+        PredictionSeasons.tick(current.level);
         if (!VoxyPredictionBridge.isLevelActive(current.level)) return;
         VoxyPredictionBridge.levelLoaded(current.level);
         requestCurrentDimension(current, System.nanoTime());
@@ -873,6 +874,7 @@ public final class ClientPredictionState {
     }
 
     public static void clear() {
+        PredictionSeasons.tick(null);
         observedBlockTags = null;
         VoxyPredictionBridge.reset();
         dimensionProfiles.clear();

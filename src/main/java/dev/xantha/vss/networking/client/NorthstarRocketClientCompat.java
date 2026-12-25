@@ -40,7 +40,9 @@ final class NorthstarRocketClientCompat {
             return;
         }
         try {
-            resolved.finalLiftVelocityField.setFloat(entity, snapshot.rocketFinalLiftVelocity());
+            // Redux owns flight state through onSync. Never overwrite its tracked velocity.
+            if (resolved.finalLiftVelocityField != null)
+                resolved.finalLiftVelocityField.setFloat(entity, snapshot.rocketFinalLiftVelocity());
             fixTitaniumSpaceDoors(entity, resolved);
         } catch (ReflectiveOperationException | RuntimeException e) {
             VSSLogger.warn("Failed to apply Northstar rocket client compat", e);
@@ -154,12 +156,13 @@ final class NorthstarRocketClientCompat {
             return snapshotVelocity;
         }
         try {
+            if (resolved.speed != null) return (float) resolved.speed.invoke(entity);
             float entityVelocity = resolved.finalLiftVelocityField.getFloat(entity);
             if (Math.abs(entityVelocity) > 0.5F) {
                 return entityVelocity;
             }
             return resolved.liftVelocityField.getFloat(entity);
-        } catch (IllegalAccessException | RuntimeException e) {
+        } catch (ReflectiveOperationException | RuntimeException e) {
             return snapshotVelocity;
         }
     }
@@ -180,15 +183,22 @@ final class NorthstarRocketClientCompat {
         }
         try {
             Class<?> rocketClass = Class.forName(ROCKET_ENTITY_CLASS);
-            Field finalLiftVelocityField = rocketClass.getField("final_lift_vel");
-            Field liftVelocityField = rocketClass.getField("lift_vel");
+            Field finalLiftVelocityField = null, liftVelocityField = null;
+            Method speed = null;
+            try {
+                finalLiftVelocityField = rocketClass.getField("final_lift_vel");
+                liftVelocityField = rocketClass.getField("lift_vel");
+            } catch (NoSuchFieldException modern) {
+                speed = rocketClass.getMethod("getVelocity");
+                finalLiftVelocityField = null;
+            }
             Method getContraptionMethod = rocketClass.getMethod("getContraption");
             Class<?> contraptionClass = Class.forName(CONTRAPTION_CLASS);
             Method getBlocksMethod = contraptionClass.getMethod("getBlocks");
             Method resetClientContraptionMethod = contraptionClass.getMethod("resetClientContraption");
             Method invalidateClientContraptionStructureMethod =
                     contraptionClass.getMethod("invalidateClientContraptionStructure");
-            Reflection resolved = new Reflection(
+            Reflection resolved = new Reflection(speed,
                     finalLiftVelocityField,
                     liftVelocityField,
                     getContraptionMethod,
@@ -204,7 +214,7 @@ final class NorthstarRocketClientCompat {
         }
     }
 
-    private record Reflection(
+    private record Reflection(Method speed,
             Field finalLiftVelocityField,
             Field liftVelocityField,
             Method getContraptionMethod,

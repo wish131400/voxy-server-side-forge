@@ -424,6 +424,18 @@ final class WorldgenCodecSnapshot {
                                          RegistryOps<JsonElement> ops) {
         JsonObject encoded = BiomeSource.CODEC.encodeStart(ops, source)
                 .getOrThrow(false, message -> { throw new IllegalArgumentException(message); }).getAsJsonObject();
+        if (encoded.has("type") && "the_bumblezone:biome_source".equals(encoded.get("type").getAsString())) {
+            // The source codec silently substitutes empty lists for unknown tags.
+            // Preserve server iteration order (blob selection uses numeric indices).
+            for (String field : new String[]{"main_biomes", "blob_biomes", "rare_blob_biomes"}) {
+                if (!encoded.has(field)) continue;
+                var values = Biome.LIST_CODEC.parse(ops, encoded.get(field))
+                        .getOrThrow(false, message -> { throw new IllegalArgumentException(message); });
+                JsonArray names = new JsonArray();
+                values.stream().forEach(h -> names.add(h.unwrapKey().orElseThrow().location().toString()));
+                encoded.add(field, names);
+            }
+        }
         if (encoded.has("preset")) {
             ResourceLocation presetId = ResourceLocation.parse(encoded.get("preset").getAsString());
             MultiNoiseBiomeSourceParameterList preset = access

@@ -82,12 +82,14 @@ final class BlueprintBiomeSnapshot {
                 if (regions == null) throw new IllegalStateException("Missing wrapped TerraBlender regions");
                 section.add("original_terrablender", regions);
             }
+            var replacements = replacements(source, access);
             JsonArray array = new JsonArray();
             for (Object raw : slices) {
                 Pair<?, ?> pair = (Pair<?, ?>) raw;
                 JsonObject entry = new JsonObject();
                 entry.addProperty("name", String.valueOf(pair.getFirst()));
                 entry.add("slice", encode(ops, sliceCodec, pair.getSecond()));
+                if (!replacements.isEmpty()) replaceOutputs(entry.getAsJsonObject("slice").get("provider"), replacements);
                 array.add(entry);
             }
             section.add("slices", array);
@@ -127,5 +129,42 @@ final class BlueprintBiomeSnapshot {
     private static JsonElement encode(DynamicOps<JsonElement> ops, Codec<?> codec, Object value) {
         return ((Codec<Object>) codec).encodeStart(ops, value)
                 .getOrThrow(false, message -> { throw new IllegalArgumentException(message); });
+    }
+
+    private static java.util.Map<String,String> replacements(BiomeSource source, RegistryAccess access)
+            throws ReflectiveOperationException {
+        Class<?> type;
+        try {
+            type = Class.forName("net.werdei.biome_replacer.replacer.BlueprintReplacer", false,
+                    BlueprintBiomeSnapshot.class.getClassLoader());
+        } catch (ClassNotFoundException absent) { return java.util.Map.of(); }
+        var adjust = type.getMethod("adjustBiome", net.minecraft.core.Holder.class,
+                net.minecraft.core.Registry.class, BiomeSource.class);
+        var biomes = access.registryOrThrow(net.minecraft.core.registries.Registries.BIOME);
+        var result = new java.util.HashMap<String,String>();
+        for (var key : biomes.registryKeySet()) {
+            var holder = biomes.getHolderOrThrow(key);
+            var updated = (net.minecraft.core.Holder<?>) adjust.invoke(null, holder, biomes, source);
+            var target = updated.unwrapKey().orElseThrow().location();
+            if (!key.location().equals(target)) result.put(key.location().toString(), target.toString());
+        }
+        return result;
+    }
+
+    // Only provider outputs change. Keep input selectors, weights, positions and
+    // the already replaced original source intact. Resolve chained rules once.
+    static void replaceOutputs(com.google.gson.JsonElement value, java.util.Map<String,String> replacements) {
+        if (value == null) return;
+        if (value.isJsonArray()) {
+            for (var child : value.getAsJsonArray()) replaceOutputs(child, replacements);
+        } else if (value.isJsonObject()) {
+            var object = value.getAsJsonObject();
+            if (object.has("biome") && object.get("biome").isJsonPrimitive()) {
+                String updated = replacements.get(object.get("biome").getAsString());
+                if (updated != null) object.addProperty("biome", updated);
+            }
+            for (String child : new String[]{"biomes", "overlays", "biome_source"})
+                replaceOutputs(object.get(child), replacements);
+        }
     }
 }

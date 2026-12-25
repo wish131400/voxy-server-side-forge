@@ -65,6 +65,8 @@ public final class NorthstarRocketCompat {
         if (entity == null || !isRocketEntity(null, entity)) {
             return 0.0F;
         }
+        var modern = NorthstarRedux.forRocket(entity.getClass());
+        if (modern != null) return modern.velocity(entity);
         Reflection resolved = reflection();
         if (resolved == null) {
             return 0.0F;
@@ -112,7 +114,8 @@ public final class NorthstarRocketCompat {
             if (!isRocketEntity(null, vehicle) || vehicle.isRemoved()) {
                 continue;
             }
-            activeIds.add(vehicle.getId());
+            // Redux replaces the entire seat map, so one sync covers every rider.
+            if (!activeIds.add(vehicle.getId()) && NorthstarRedux.forRocket(vehicle.getClass()) != null) continue;
             syncRocket(viewer, target, vehicle);
         }
     }
@@ -167,7 +170,7 @@ public final class NorthstarRocketCompat {
         RocketViewState state = viewerStates.computeIfAbsent(rocket.getId(), ignored -> new RocketViewState());
         long now = System.nanoTime();
         state.entity = rocket;
-        boolean syncStateChanged = state.updateSyncState(captureRocketSyncState(rocket));
+        var modern = NorthstarRedux.forRocket(rocket.getClass());
 
         if (!state.spawned) {
             if (!sendPairingData(viewer, rocket)) {
@@ -183,6 +186,18 @@ public final class NorthstarRocketCompat {
             }
         }
 
+        if (modern != null) {
+            var next = modern.read(rocket);
+            if (next != null && (!next.equals(state.redux) || now - state.lastFullSyncNanos >= FULL_SYNC_INTERVAL_NANOS)) {
+                if (modern.send(viewer, rocket.getId(), next, state.redux == null
+                        || !next.seats().equals(state.redux.seats()) || now - state.lastFullSyncNanos >= FULL_SYNC_INTERVAL_NANOS)) {
+                    state.redux = next;
+                    state.lastFullSyncNanos = now;
+                }
+            }
+            return;
+        }
+        boolean syncStateChanged = state.updateSyncState(captureRocketSyncState(rocket));
         if (syncStateChanged || now - state.lastFullSyncNanos >= FULL_SYNC_INTERVAL_NANOS) {
             sendNorthstarSync(viewer, rocket);
             state.lastFullSyncNanos = now;
@@ -326,7 +341,7 @@ public final class NorthstarRocketCompat {
         }
     }
 
-    private static UUID farPlayerSyntheticUuid(UUID uuid) {
+    static UUID farPlayerSyntheticUuid(UUID uuid) {
         return UUID.nameUUIDFromBytes(("vss:far-player:" + uuid).getBytes(StandardCharsets.UTF_8));
     }
 
@@ -462,6 +477,7 @@ public final class NorthstarRocketCompat {
         private long lastFullSyncNanos;
         private Entity entity;
         private RocketSyncState lastSyncState;
+        private NorthstarRedux.State redux;
 
         private boolean updateSyncState(RocketSyncState next) {
             if (next == null) {

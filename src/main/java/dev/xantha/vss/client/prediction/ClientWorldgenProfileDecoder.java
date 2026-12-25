@@ -190,7 +190,9 @@ final class ClientWorldgenProfileDecoder {
                         BiomeSource biomeSource = paletteOnly
                                 ? new BiolithBiomeSource(generatorRoot.getAsJsonObject("vss_biolith"), registries)
                                 : decodeBiomeSource(profile, generatorRoot, registries);
-                        if (earlyCache) {
+                        if (earlyCache && !(generatorRoot.has("vss_original_stages")
+                                && generatorRoot.getAsJsonObject("biome_source").has("type")
+                                && "the_bumblezone:biome_source".equals(generatorRoot.getAsJsonObject("biome_source").get("type").getAsString()))) {
                             var cacheSampler = new PredictionCacheSampler(profile, biomeSource, registries.templates());
                             try {
                                 publish(profile, cacheSampler, generatorRoot, registryRoot, cacheSnapshot, legacyIdentity, active, cacheReady);
@@ -368,11 +370,15 @@ final class ClientWorldgenProfileDecoder {
         if (generator == null) throw new IllegalArgumentException("Unsupported original terrain generator");
         AutoCloseable owner = (original == null ? generator : original) instanceof AutoCloseable closeable ? closeable : null;
         try {
+            // Some generators bind their own density functions in the constructor.
+            // The separately decoded settings still contain unbound codec placeholders.
+            var boundSettings = original instanceof NoiseBasedChunkGenerator
+                    ? generator.generatorSettings().value() : settings;
             RandomState randomState = FreeTerraForgedCompat.create(freeTerraForged && !epochBased,
                     profile.levelKey().equals(Level.OVERWORLD), registries.access(),
                     generatorRoot.has("vss_freeterraforged_variant")
                             ? generatorRoot.get("vss_freeterraforged_variant").getAsString() : null,
-                    () -> RandomState.create(settings, registries.noiseLookup(), profile.seed()));
+                    () -> RandomState.create(boundSettings, registries.noiseLookup(), profile.seed()));
             if (epochBased) {
                 var type = net.minecraft.world.level.dimension.DimensionType.DIRECT_CODEC
                         .parse(registries.ops(), generatorRoot.get("vss_dimension_type")).getOrThrow(false, message -> { throw new IllegalArgumentException(message); });

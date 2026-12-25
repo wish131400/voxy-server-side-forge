@@ -44,7 +44,23 @@ public record GeneratorStageCapabilities(boolean columns, boolean terrain, boole
                         && parameters.contains(ChunkAccess.class) && args.length == 3) decoration = true;
             }
         }
+        // Bumblezone also exposes its surface stage without a live WorldGenRegion.
+        // Require the matching two-dimensional biome manager and column API.
+        if (region && surface && columns && !biomes && !decoration && bumblezone(actual))
+            region = false;
         return new GeneratorStageCapabilities(columns, terrain, surface, region, biomes, decoration);
+    }
+
+    public static boolean bumblezone(Class<?> type) {
+        if (!type.getName().equals("com.telepathicgrunt.the_bumblezone.worldgen.dimension.BzChunkGenerator")) return false;
+        try {
+            var loader = type.getClassLoader();
+            var manager = net.minecraft.world.level.biome.BiomeManager.class;
+            loader.loadClass(type.getPackageName() + ".NoVerticalBlendBiomeManager")
+                    .asSubclass(manager).getConstructor(manager, net.minecraft.world.level.biome.BiomeManager.NoiseBiomeSource.class);
+            return loader.loadClass(type.getPackageName() + ".BiomeRegistryHolder")
+                    .getField("BIOME_REGISTRY").getType() == net.minecraft.core.Registry.class;
+        } catch (ReflectiveOperationException | LinkageError unavailable) { return false; }
     }
 
     private static Method inherited(Method candidate) {

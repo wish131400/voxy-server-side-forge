@@ -60,6 +60,22 @@ class PredictionSnowCoverTest {
         verify(sampler).snowAt(eq(7), eq(new net.minecraft.core.BlockPos(-2, 64, 8)));
     }
 
+    @Test void seasonalSnowIsReversibleAndRespectsTheSnowLine() {
+        var sampler = mock(ClientTerrainSampler.class);
+        when(sampler.cacheBiomeIndices()).thenReturn(Map.of("test:cold", 7));
+        var raw = tile();
+        var winter = new PredictionSeasons.Snow(Level.OVERWORLD, Map.of("test:cold", new PredictionSeasons.Weather(100, 110)));
+        var covered = PredictionSnowCover.preview(raw, samples(), sampler, () -> true, winter);
+        assertNotSame(raw, covered);
+        assertTrue(covered.columns()[0].runs().get(1).state().is(Blocks.GRASS_BLOCK));
+        assertTrue(covered.columns()[0].runs().get(2).state().is(Blocks.SNOW));
+        assertSame(raw, PredictionSnowCover.preview(raw, samples(), sampler));
+        assertEquals(1, raw.columns()[0].runs().size());
+        var line = new PredictionSeasons.Weather(0, 63);
+        assertFalse(line.covers(new net.minecraft.core.BlockPos(0, 64, 0)));
+        assertTrue(line.covers(new net.minecraft.core.BlockPos(0, 65, 0)));
+    }
+
     private static ClientColumnSample[] samples() {
         var samples = new ClientColumnSample[9];
         Arrays.fill(samples, PredictionVoxelFixtures.sample(64));

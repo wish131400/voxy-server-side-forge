@@ -18,6 +18,8 @@
     "minecraft.TrackedEntitySeenByAccessor"
   ],
   "client": [
+    "client.BumblezoneRegistryMixin",
+    "client.SeasonalBiomeTintMixin",
     "client.WarfareVehicleRenderMixin",
     "client.WarfareSpyglassRangeMixin",
     "client.WarfareWheelPoseMixin",

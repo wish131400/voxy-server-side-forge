@@ -17,6 +17,10 @@ final class FreeTerraForgedCells implements AutoCloseable {
         return java.util.Map.of("requests", storageReads.sum(), "nanos", storageNanos.sum());
     }
 
+    java.util.Map<String, Long> requestPerformance() {
+        return regions.performanceSnapshot();
+    }
+
     private Object readStorage(int x, int z) throws Throwable {
         if (!PredictionPerformanceMonitor.active()) return (Object) provide.invokeExact(x >> 4, z >> 4);
         long started = System.nanoTime();
@@ -26,6 +30,7 @@ final class FreeTerraForgedCells implements AutoCloseable {
             storageNanos.add(System.nanoTime() - started);
         }
     }
+    private final FreeTerraForgedRegions regions = new FreeTerraForgedRegions();
 
     FreeTerraForgedCells(Object context) throws ReflectiveOperationException {
         this.context = context;
@@ -65,9 +70,21 @@ final class FreeTerraForgedCells implements AutoCloseable {
         }
     }
 
+    ClientTerrainSampler.SamplingScope request() {
+        // Legacy tile arrays return to an upstream pool and must never be pinned.
+        return tiled ? () -> {} : regions.request(context);
+    }
+
+    String diagnostics() { return regions.diagnostics(); }
+
     Object cellAt(int x, int z) {
         try {
-            Object storage = readStorage(x, z);
+            long key = (long) (x >> 4) << 32 | (z >> 4) & 0xffffffffL;
+            Object storage = tiled ? null : FreeTerraForgedRegions.get(context, key);
+            if (storage == null) {
+                storage = readStorage(x, z);
+                if (!tiled) FreeTerraForgedRegions.put(context, key, storage);
+            }
             return (Object) lookup.invokeExact(storage, tiled ? x : x & 15, tiled ? z : z & 15);
         } catch (RuntimeException | Error failure) { throw failure; }
         catch (Throwable failure) { throw new IllegalStateException("FreeTerraForged filtered cell query failed", failure); }

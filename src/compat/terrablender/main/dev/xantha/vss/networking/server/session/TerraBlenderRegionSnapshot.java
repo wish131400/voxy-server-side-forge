@@ -109,7 +109,7 @@ final class TerraBlenderRegionSnapshot {
                 entry.addProperty("base", index == 0);
                 entry.addProperty("weighted", weighted);
                 if (index != 0) {
-                    Groups groups = encodeGroups(biomeRegistry, raw);
+                    Groups groups = encodeGroups(biomeRegistry, applyReplacements(biomeRegistry, raw));
                     entry.add("groups", groups.array());
                     totalPoints += groups.points();
                 }
@@ -135,6 +135,28 @@ final class TerraBlenderRegionSnapshot {
             VSSLogger.debug("VSS TerraBlender region snapshot unavailable: " + failure);
             return null;
         }
+    }
+
+    // Region.addBiomes emits the raw keys. Biome Replacer normally runs later,
+    // during TerraBlender's R-tree construction. Replay that exact hook once.
+    static List<Pair<Climate.ParameterPoint, ResourceKey<Biome>>> applyReplacements(Registry<Biome> registry,
+            List<Pair<Climate.ParameterPoint, ResourceKey<Biome>>> raw) throws ReflectiveOperationException {
+        Class<?> hook;
+        try {
+            hook = Class.forName("net.werdei.biome_replacer.replacer.TerraBlenderReplacer", false,
+                    TerraBlenderRegionSnapshot.class.getClassLoader());
+        } catch (ClassNotFoundException absent) { return raw; }
+        var holders = raw.stream().filter(p -> registry.getHolder(p.getSecond()).isPresent())
+                .map(p -> p.mapSecond(registry::getHolderOrThrow)).toList();
+        var result = (List<?>) hook.getMethod("modifyPairList", List.class, Registry.class).invoke(null, holders, registry);
+        var mapped = new java.util.ArrayList<Pair<Climate.ParameterPoint, ResourceKey<Biome>>>(result.size());
+        for (Object value : result) {
+            var pair = (Pair<?, ?>) value;
+            var holder = (net.minecraft.core.Holder<?>) pair.getSecond();
+            if (!(holder.value() instanceof Biome biome)) throw new IllegalArgumentException("Invalid region biome");
+            mapped.add(Pair.of((Climate.ParameterPoint) pair.getFirst(), registry.getResourceKey(biome).orElseThrow()));
+        }
+        return mapped;
     }
 
     /** Effective {@code <type>_region_size} from TerraBlender's loaded config. */

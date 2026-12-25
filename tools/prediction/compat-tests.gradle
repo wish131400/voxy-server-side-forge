@@ -27,6 +27,9 @@ allprojects {
         if (providers.gradleProperty('vssWwooJar').isPresent()) {
             systemProperty 'vss.wwooJar', providers.gradleProperty('vssWwooJar').get()
         }
+        if (providers.gradleProperty('vssLegacyTectonicJar').isPresent()) {
+            systemProperty 'vss.legacyTectonicJar', providers.gradleProperty('vssLegacyTectonicJar').get()
+        }
         if (providers.gradleProperty('vssTectonicJar').isPresent()) {
             systemProperty 'vss.tectonicJar', providers.gradleProperty('vssTectonicJar').get()
         }
