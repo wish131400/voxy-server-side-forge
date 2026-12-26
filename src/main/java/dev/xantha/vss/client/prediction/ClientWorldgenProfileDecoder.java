@@ -6,6 +6,7 @@ import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.common.worldgen.FreeTerraForgedRuntime;
 import dev.xantha.vss.common.processing.LodByteCompression;
 import dev.xantha.vss.common.worldgen.BlueprintSnapshotEncoding;
+import dev.xantha.vss.common.worldgen.WorldgenFeatureSteps;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile;
 import java.io.IOException;
@@ -178,7 +179,8 @@ final class ClientWorldgenProfileDecoder {
                                 + ": generator supplied no reproducible snapshot (" + profile.generatorType() + ")");
                         continue;
                     }
-                    String unsupported = PredictionWorldgenCapabilities.rejection(generatorRoot);
+                    String unsupported = PredictionWorldgenCapabilities.rejection(generatorRoot, registryRoot,
+                            profile.levelKey().equals(Level.OVERWORLD));
                     if (unsupported != null) {
                         VSSLogger.warn("VSS prediction unavailable for " + profile.dimension() + ": " + unsupported);
                         continue;
@@ -194,6 +196,7 @@ final class ClientWorldgenProfileDecoder {
                                 && generatorRoot.getAsJsonObject("biome_source").has("type")
                                 && "the_bumblezone:biome_source".equals(generatorRoot.getAsJsonObject("biome_source").get("type").getAsString()))) {
                             var cacheSampler = new PredictionCacheSampler(profile, biomeSource, registries.templates());
+                            cacheSampler.bindFeatureNumbering(WorldgenFeatureSteps.identity(generatorRoot, biomeSource, registries.access()));
                             try {
                                 publish(profile, cacheSampler, generatorRoot, registryRoot, cacheSnapshot, legacyIdentity, active, cacheReady);
                             } catch (RuntimeException failure) {
@@ -374,6 +377,7 @@ final class ClientWorldgenProfileDecoder {
         try {
             // Some generators bind their own density functions in the constructor.
             // The separately decoded settings still contain unbound codec placeholders.
+            String featureNumbering = WorldgenFeatureSteps.restore(generatorRoot, generator, registries.access());
             var boundSettings = original instanceof NoiseBasedChunkGenerator
                     ? generator.generatorSettings().value() : settings;
             RandomState randomState = FreeTerraForgedCompat.create(freeTerraForged && !epochBased,
@@ -403,6 +407,7 @@ final class ClientWorldgenProfileDecoder {
                     profile, generator, randomState, heights, registries, clientRegistries, owner) : new ClientTerrainSampler(
                     profile.seed(), profile, generator, randomState, heights, settings.seaLevel(),
                     registries, clientRegistries);
+            sampler.bindFeatureNumbering(featureNumbering);
             sampler.bindDimensionType(generatorRoot);
             // Epic Terrain uses height-dependent cache_2d nodes. Its surface needs
             // NoiseChunk's evaluation order, including when no native library loads.

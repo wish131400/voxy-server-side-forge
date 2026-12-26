@@ -20,7 +20,7 @@ final class PredictionVoxelCache {
     static final int VERSION = 12;
     // Only final templates use this schema. Bump it if placement semantics change.
     static final int CROWNS_ONLY_VERSION = 13;
-    static final int TEMPLATE_VERSION = 18;
+    static final int TEMPLATE_VERSION = 19;
     static boolean templateVersion(int version) {
         return version >= CROWNS_ONLY_VERSION && version <= TEMPLATE_VERSION;
     }
@@ -53,26 +53,32 @@ final class PredictionVoxelCache {
     private static final int MAX_STATES = 262_144, MAX_RUNS = 1_048_576;
     private static long tagGeneration = -1;
     private static byte[] tags;
+    private static final Set<PredictionDiskCache> RENUMBERED = Collections.newSetFromMap(new WeakHashMap<>());
+    // First half of the 32-byte catalog field. The second half holds the feature numbering.
+    private static final int TEMPLATE_BYTES = 16;
 
     // Only built-in routes binding BOTH full content digests can replace a transport fingerprint.
     static final java.util.regex.Pattern CONTENT_ROUTE = java.util.regex.Pattern.compile(
             "session-block-mappings-r1:(?:aquifer-material-r1:(?:better-end-island-pillars-r1:)?density-preview-height-r1:)?"
-            + "(?:ftf-runtime-surface-r1:)?(?:terrain-surface-context-r2:)?"
+            + "(?:ftf-runtime-surface-r1:)?(?:" + PredictionBackendSelection.RTF_FEATURES + ")?(?:terrain-surface-context-r2:)?"
             + "(?:worldgen-compat-r2|staged-worldgen-r4):([0-9a-f]{64}):[0-9a-f]{64}");
+    // PredictionLodContext.cacheIdentity ends every LOD source's namespace with the digests of its generator and registries.
+    private static final java.util.regex.Pattern LOD_ROUTE = java.util.regex.Pattern.compile(
+            "session-block-mappings-r1:.+:capture-palette-r2:.*:-?[0-9]+:[0-9]+:([0-9a-f]{64}):[0-9a-f]{64}");
 
     static byte[] identity(ClientTerrainSampler sampler) {
         try {
             var p = sampler.profile();
             String namespace = sampler.predictionCacheNamespace();
-            var route = CONTENT_ROUTE.matcher(namespace == null ? "" : namespace);
+            var route = (sampler instanceof PredictionLodSampler ? LOD_ROUTE : CONTENT_ROUTE)
+                    .matcher(namespace == null ? "" : namespace);
             String generator = null;
             boolean contentBound = false;
             byte[] data = p.generatorData();
             if (data.length != 0) {
                 var templates = sampler.decorationContext().structureTemplates();
                 boolean eligible = (templates == null || templates.size() == 0 || templates.has("_vss_catalog"))
-                        && sampler.terrainBackendOverride() == null && !(sampler instanceof PredictionLodSampler)
-                        && route.matches();
+                        && sampler.terrainBackendOverride() == null && route.matches();
                 // Reuse only a digest from this profile's own decoder, never one parsed from a namespace.
                 if (eligible && sampler.decodedGeneratorHash != null && sampler.decodedGeneratorHash.equals(route.group(1))) {
                     generator = sampler.decodedGeneratorHash;
@@ -128,6 +134,30 @@ final class PredictionVoxelCache {
                     });
             return hash.digest();
         } catch (java.security.NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+    }
+
+    /**
+     * Client: the catalog field of the records that contain plants. A change of the numbering alone can be told from one
+     * of the templates, because only then does the terrain in a voxel record stay in use.
+     * @param catalog SHA-256 of the template catalog in hex, or null without one
+     * @param numbering SHA-256 of the server's feature numbering in hex, or null when the client sorts for itself
+     * @return 64 hex digits: the catalog itself without a numbering. Null when there is neither
+     */
+    static String plantIdentity(String catalog, String numbering) {
+        if (numbering == null) return catalog;
+        int digits = 2 * TEMPLATE_BYTES;
+        return (catalog == null ? "0".repeat(digits) : catalog.substring(0, digits)) + numbering.substring(0, 64 - digits);
+    }
+
+    private static byte[] templateHalf(byte[] catalog) {
+        return catalog == null ? new byte[TEMPLATE_BYTES] : Arrays.copyOf(catalog, TEMPLATE_BYTES);
+    }
+
+    /** A server may number its features differently each time it starts, so this is no fault: one line for each opened cache. */
+    private static void reportRenumbered(PredictionDiskCache disk, PredictionTileKey key) {
+        synchronized (RENUMBERED) { if (!RENUMBERED.add(disk)) return; }
+        dev.xantha.vss.common.VSSLogger.info("VSS keeps the saved distant terrain and plants it again, because the numbers of the server's features changed: dimension="
+                + key.dimension().location());
     }
 
     /** Compare live immutable publications without serializing or retaining retired payloads. */
@@ -333,7 +363,9 @@ final class PredictionVoxelCache {
         if (storedSettings != settings && !legacyPreview) throw new Incompatible("voxel settings changed", true);
         if (!Arrays.equals(identity, in.readNBytes(32))) throw new Incompatible("voxel world or tag identity changed", false);
         byte[] storedCatalog = in.readBoolean() ? in.readNBytes(32) : null;
-        if (!Arrays.equals(catalog, storedCatalog)) throw new Incompatible("voxel template catalog changed", false);
+        boolean renumbered = !Arrays.equals(catalog, storedCatalog);
+        if (renumbered && !Arrays.equals(templateHalf(catalog), templateHalf(storedCatalog)))
+            throw new Incompatible("voxel template catalog changed", false);
         // Hash the canonical body while decoding it. Settings, world identity and catalog
         // are separate write namespaces, so their canonical prefix contains zeroes.
         MessageDigest digest;
@@ -412,10 +444,15 @@ final class PredictionVoxelCache {
         if (templates && !validTemplates(tile)) throw new IOException("invalid template partition or resolution");
         var data = new Data(tile,heights,ground,samples,bounds,null,refinement,templates);
         if (in.read() != -1) throw new IOException("voxel record has trailing data");
-        // Only city tiles need the latest template exclusion. Earlier substrate
-        // and ground-cover fixes still require rebuilding all older decorations.
-        if (templates && version < TEMPLATE_VERSION && (cities > 0 || version < TEMPLATE_VERSION - 1))
+        // Version 19 plants trees in other places than all earlier ones, with or without a city.
+        if (templates && version < TEMPLATE_VERSION)
             return data.forMode(false);
+        // Templates are scattered without the numbers. Of other records the structure prefix, terrain and refinement
+        // progress stay; the samples never hold anything a plant left.
+        if (renumbered && !templates) {
+            if (complete || features > cities) reportRenumbered(disk, key);
+            return new Data(terrainOnly(tile),heights,ground,samples,bounds,null,refinement);
+        }
         int canonicalSampleVersion = disk.mappings() != null ? 6
                 : Arrays.stream(samples).anyMatch(sample -> sample.volume() != null) ? 3 : 2;
         // Version 10 and legacy numeric palettes need normalization once. Modern

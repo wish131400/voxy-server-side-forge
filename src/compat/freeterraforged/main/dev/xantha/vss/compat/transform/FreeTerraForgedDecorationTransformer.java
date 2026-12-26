@@ -22,11 +22,17 @@ public final class FreeTerraForgedDecorationTransformer {
             suffix = node.name.substring((prefix + "world/worldgen/").length());
         if (suffix == null) return 0;
         if (suffix.equals("feature/template/TemplateFeature")) return templates(node);
-        if (!STATE_READERS.contains(suffix)) return 0;
+        boolean chance = suffix.equals("feature/chance/BiomeEdgeChanceModifier")
+                || suffix.equals("feature/chance/ElevationChanceModifier");
+        if (!chance && !STATE_READERS.contains(suffix)) return 0;
+        String worldgen = node.name.substring(0, node.name.length() - suffix.length());
         int changed = 0;
         for (var names : List.of(Names.NAMED, Names.SRG))
             for (var method : node.methods) {
-                boolean placement = suffix.endsWith("FastPoissonModifier")
+                boolean placement = chance
+                        ? method.name.equals("getValue") && method.desc.equals("(L" + worldgen
+                                + "feature/chance/ChanceContext;" + names.feature + ")F")
+                        : suffix.endsWith("FastPoissonModifier")
                         ? method.name.equals(names.positions) && method.desc.equals("(" + names.placement
                                 + names.random + names.pos + ")Ljava/util/stream/Stream;")
                         : suffix.endsWith("UndergroundFeatureEnclosure")
@@ -43,7 +49,7 @@ public final class FreeTerraForgedDecorationTransformer {
                     if (!(last instanceof MethodInsnNode state)
                             || !call(state, Opcodes.INVOKEVIRTUAL, names.chunks, names.getState, "()L" + names.state + ";")) continue;
                     method.instructions.set(level, new MethodInsnNode(Opcodes.INVOKESTATIC, API,
-                            "randomState", "(" + OBJECT + ")" + OBJECT, false));
+                            chance ? "positionState" : "randomState", "(" + OBJECT + ")" + OBJECT, false));
                     method.instructions.remove(chunks);
                     method.instructions.set(state, new TypeInsnNode(Opcodes.CHECKCAST, names.state));
                     changed++;

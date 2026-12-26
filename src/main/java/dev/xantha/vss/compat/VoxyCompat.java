@@ -774,7 +774,7 @@ final class VoxyCompat {
         }
     }
 
-    private static boolean isIngestAvailable() {
+    static boolean isIngestAvailable() {
         try {
             initConfigHandles();
             Object config = getVoxyConfig.invokeExact();

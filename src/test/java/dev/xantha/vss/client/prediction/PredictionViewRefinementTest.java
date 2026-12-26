@@ -117,7 +117,7 @@ class PredictionViewRefinementTest {
             f.keys("dirtyTiles").addAll(List.of(FRONT, REAR));
             assertEquals(residentAxis * 2, f.terrainAxis(FRONT, f.ready().get(FRONT)));
             assertEquals(16, f.terrainAxis(REAR, f.ready().get(REAR)));
-            f.enqueue(FRONT); f.awaitIdle();
+            f.enqueue(FRONT); f.awaitIdle(); f.nextTick();
             // This fixture has one CPU slot; admit the rear repair after the
             // foreground completion rather than testing a rejected reservation.
             f.enqueue(REAR); f.awaitIdle();
@@ -579,6 +579,11 @@ class PredictionViewRefinementTest {
             assertTrue(executor.getQueue().isEmpty());
             assertEquals(0, manager.pendingCount());
             assertEquals(0, executor.getActiveCount(), "preview completion handoffs must also finish");
+        }
+        /** The pass after a completion stops after one millisecond; in the game the next tick picks up what it left. */
+        void nextTick() throws Exception {
+            invoke(manager, "serviceGenerationWork", new Class<?>[]{int.class, int.class, long.class}, 0, 0, Long.MAX_VALUE);
+            awaitIdle();
         }
         @Override public void close() { manager.close(); }
     }

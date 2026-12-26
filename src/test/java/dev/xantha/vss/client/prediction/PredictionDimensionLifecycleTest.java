@@ -124,6 +124,46 @@ class PredictionDimensionLifecycleTest {
         unload(minecraft.level);PredictionResources.awaitRetired();assertEquals(2,closed.get());
     }
 
+    @Test void anInstallDroppedByTheDisconnectIsClosed() throws Exception {
+        var minecraft=minecraft(level(Level.OVERWORLD));var decoder=prepare();var closed=new AtomicInteger();
+        doAnswer(call->{
+            BiConsumer<ResourceKey<Level>,ClientTerrainSampler> ready=call.getArgument(2);
+            ready.accept(Level.OVERWORLD,new ClientTerrainSampler(42,PROFILE){
+                @Override public void close(){super.close();closed.incrementAndGet();}
+            });return null;
+        }).when(decoder).decode(any(),any(),any(),any());
+        request(minecraft);drainDecoder();
+        disconnect();
+        assertEquals(1,closed.get());assertTrue(managers().isEmpty());
+    }
+
+    @Test void cacheAndGenerationDroppedByTheDisconnectAreBothClosed(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+        VSSClientConfig.CONFIG.rememberTerrain=true;
+        var storage=new PredictionCacheStorage(directory,null);
+        try(var disk=storage.open(new ClientTerrainSampler(42,PROFILE))) {assertNotNull(disk);}
+        var minecraft=minecraft(level(Level.OVERWORLD));var decoder=prepare(storage);
+        var cacheSampler=spy(PredictionCacheStartupTest.cacheSampler(PROFILE));var fullClosed=new AtomicInteger();
+        doAnswer(call->{
+            BiConsumer<ResourceKey<Level>,ClientTerrainSampler> cached=call.getArgument(3);
+            cached.accept(Level.OVERWORLD,cacheSampler);
+            BiConsumer<ResourceKey<Level>,ClientTerrainSampler> ready=call.getArgument(2);
+            ready.accept(Level.OVERWORLD,new ClientTerrainSampler(42,PROFILE) {
+                @Override public void close(){super.close();fullClosed.incrementAndGet();}
+            });return null;
+        }).when(decoder).decode(any(),any(),any(),any());
+        request(minecraft);drainDecoder();
+        disconnect();
+        verify(cacheSampler).close();assertEquals(1,fullClosed.get());assertTrue(managers().isEmpty());
+    }
+
+    /** Minecraft.disconnect empties the client's task queue, and only then announces the logout. */
+    private void disconnect() throws Exception {
+        assertFalse(clientTasks.isEmpty());clientTasks.clear();
+        ClientPredictionState.clear();drainDecoder();PredictionResources.awaitRetired();
+        assertTrue(((Set<?>)get("clientTasks")).isEmpty());
+    }
+
     @Test void cacheInstallRunsWhileGenerationIsBlockedAndAnOldVisitCannotPromoteOnReturn(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
         VSSClientConfig.CONFIG.rememberTerrain=true;
@@ -180,6 +220,33 @@ class PredictionDimensionLifecycleTest {
             assertEquals(false,get("dimensionInitializing"));
             unload(minecraft.level);PredictionResources.awaitRetired();assertEquals(1,fullClosed.get());
         } finally {resume.countDown();drainDecoder();}
+    }
+
+    @Test void anErrorRaisedWhileReadingTheProfileIsLoggedWithItsCause() throws Exception {
+        var missing=new NoClassDefFoundError("example/mod/OptionalCodecType");
+        var registries=mock(net.minecraft.core.RegistryAccess.Frozen.class);
+        when(registries.registries()).thenThrow(missing);
+        var connection=mock(net.minecraft.client.multiplayer.ClientPacketListener.class);
+        when(connection.registryAccess()).thenReturn(registries);
+        var minecraft=minecraft(level(Level.OVERWORLD));when(minecraft.getConnection()).thenReturn(connection);
+        var records=new LinkedBlockingQueue<org.apache.logging.log4j.core.LogEvent>();
+        var appender=new org.apache.logging.log4j.core.appender.AbstractAppender("profile-errors",null,null,true,
+                org.apache.logging.log4j.core.config.Property.EMPTY_ARRAY) {
+            @Override public void append(org.apache.logging.log4j.core.LogEvent event) {
+                if(event.getLevel()==org.apache.logging.log4j.Level.ERROR)records.add(event.toImmutable());
+            }
+        };
+        var logger=(org.apache.logging.log4j.core.Logger)org.apache.logging.log4j.LogManager.getLogger("VSS");
+        appender.start();logger.addAppender(appender);
+        try(var game=mockStatic(Minecraft.class)) {
+            game.when(Minecraft::getInstance).thenReturn(minecraft);
+            ClientPredictionState.accept(new WorldgenProfileS2CPayload(WorldgenProfileS2CPayload.FORMAT_VERSION,42,1,0,2,
+                    new byte[]{'{','}'},List.of(PROFILE)));
+            drainDecoder();
+        } finally {logger.removeAppender(appender);appender.stop();}
+        assertEquals(1,records.size(),"The player has no other sign that prediction stopped");
+        assertSame(missing,records.element().getThrown());
+        assertNull(get("preparedProfile"));assertTrue(clientTasks.isEmpty());
     }
 
     private static WorldgenProfileS2CPayload profile(){

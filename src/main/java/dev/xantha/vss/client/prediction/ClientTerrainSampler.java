@@ -29,6 +29,7 @@ public class ClientTerrainSampler implements AutoCloseable {
     private String predictionBackend = "kind=legacy";
     private String predictionCacheNamespace;
     private String terrainBackendOverride;
+    private String featureNumbering;
     private final NoiseBasedChunkGenerator generator;
     private final RandomState randomState;
     private final LevelHeightAccessor heights;
@@ -165,6 +166,7 @@ public class ClientTerrainSampler implements AutoCloseable {
         this.predictionBackend = source.predictionBackend;
         this.predictionCacheNamespace = source.predictionCacheNamespace;
         this.terrainBackendOverride = source.terrainBackendOverride;
+        this.featureNumbering = source.featureNumbering;
         this.generator = source.generator;
         this.randomState = source.randomState;
         this.heights = source.heights;
@@ -290,6 +292,10 @@ public class ClientTerrainSampler implements AutoCloseable {
     final String predictionCacheNamespace() { return predictionCacheNamespace; }
     final void terrainBackendOverride(String id) { terrainBackendOverride = id; }
     final String terrainBackendOverride() { return terrainBackendOverride; }
+    /** Bound before the cache is opened: the identity WorldgenFeatureSteps.restore returned for this context's generator. */
+    final void bindFeatureNumbering(String identity) { featureNumbering = identity; }
+    /** Null when the client sorted the features itself. Ask the decoration context. */
+    final String featureNumbering() { return featureNumbering; }
 
     boolean supportsLodGrid() { return false; }
     boolean sampleLodGrid(int x, int z, int step, int width, int height, ClientColumnSample[] target,
@@ -818,7 +824,11 @@ public class ClientTerrainSampler implements AutoCloseable {
 
     boolean snowAt(int index, net.minecraft.core.BlockPos pos) {
         var holder = cacheBiomeHolder(index);
-        return holder != null && holder.value().getPrecipitationAt(pos) == Biome.Precipitation.SNOW;
+        if (holder == null) return false;
+        // Prediction describes generated terrain. Live precipitation can be
+        // redirected to a season or a world that the prediction holder never joined.
+        var biome = holder.value();
+        return biome.getModifiedClimateSettings().hasPrecipitation() && biome.coldEnoughToSnow(pos);
     }
 
     public int seaLevel() {

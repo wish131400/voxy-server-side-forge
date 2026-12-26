@@ -69,7 +69,7 @@ def verify_high_world_columns(archive):
         "networking/payloads/VoxelColumnS2CPayload": {"MAX_REPLACEMENT_SECTION_COUNT": 256,
                                                    "MAX_TRANSFER_PARTS": 256, "MAX_SECTIONS_SIZE": 2 * 1024 * 1024},
         "networking/client/ClientColumnProcessor": {"MAX_SECTIONS_PER_COLUMN": 256},
-        "networking/client/ClientLodPresenceCache": {"FILE_VERSION": 5},
+        "networking/client/ClientLodPresenceCache": {"FILE_VERSION": 6},
     }
     for name, fields in expected.items():
         actual = constant_fields(archive.read("dev/xantha/vss/" + name + ".class"))
@@ -79,12 +79,12 @@ def verify_high_world_columns(archive):
     store = constant_fields(archive.read("dev/xantha/vss/networking/server/storage/PersistentColumnLodStore.class"))
     if store.get("MAX_COLUMN_BYTES") != 8 * 1024 * 1024:
         raise ValueError("Incorrect packaged persistent-column size limit")
-    # Forge's existing index stores no section manifest; only the other ports
-    # require the short-count index revision. Column bodies retain their schema.
-    if store.get("FILE_VERSION_CURRENT") == 8 and store.get("INDEX_VERSION_CURRENT") != 4:
+    # Forge 1.20.1 has a separate column layout without a section manifest.
+    expected_versions = (8, 3) if "META-INF/mods.toml" in archive.namelist() else (10, 6)
+    if (store.get("FILE_VERSION_CURRENT"), store.get("INDEX_VERSION_CURRENT")) != expected_versions:
         raise ValueError("Incorrect packaged high-world region index format")
     return {"sections": 256, "columnBytes": 8 * 1024 * 1024,
-            "fragmentBytes": 2 * 1024 * 1024, "presenceVersion": 5,
+            "fragmentBytes": 2 * 1024 * 1024, "presenceVersion": 6,
             "indexVersion": store.get("INDEX_VERSION_CURRENT")}
 
 

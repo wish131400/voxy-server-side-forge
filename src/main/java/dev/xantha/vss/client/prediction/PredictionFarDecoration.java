@@ -12,6 +12,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.feature.configurations.*;
+import net.minecraft.world.level.levelgen.feature.trunkplacers.TrunkPlacer;
 import net.minecraft.world.level.levelgen.placement.*;
 
 /** Distant appearance. Immutable captured rules are shared; every build owns its scope and scratch. */
@@ -60,6 +61,7 @@ final class PredictionFarDecoration {
     final java.nio.ByteBuffer proxyOutput=java.nio.ByteBuffer.allocateDirect(40).order(java.nio.ByteOrder.LITTLE_ENDIAN);
     final Set<PlacedFeature> replaced;
     final Map<Integer,List<Rule>> biomeRules;
+    private final List<Rule> cornerRules;
     final Map<PlacedFeature,List<Choice>> parsed;
     final Map<PlacementModifier,Double> densities;
     // A cropped edge page must never satisfy a larger footprint, even at another LOD.
@@ -76,6 +78,15 @@ final class PredictionFarDecoration {
     record Cell(int x,int y,int z,BlockState state) {}
     record Span(int x,int z,int bottom,int top,BlockState state) {}
     record GroundCondition(java.util.function.Predicate<BlockState> predicate,boolean expected) {
+        private static final StackWalker CALLERS = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+        /**
+         * True while a tree chooses the block under its trunk. Templates leave that block out, so what the tree asks there
+         * says nothing about where it can stand. Mods ask from inside the same method. For template capture only.
+         */
+        static boolean replacingSoil() {
+            return CALLERS.walk(frames -> frames.anyMatch(frame -> frame.getDeclaringClass() == TrunkPlacer.class
+                    && (frame.getMethodName().equals("setDirtAt") || frame.getMethodName().equals("m_226169_"))));
+        }
         boolean matches(BlockState state) { return predicate.test(state)==expected; }
     }
     record Template(List<Span> spans,int height,boolean woody,Set<GroundCondition> soils,boolean terrestrial) {
@@ -84,11 +95,14 @@ final class PredictionFarDecoration {
                     && PredictionPlantSupport.needsCheck(s.state,true)));
         }
     }
-    record Choice(ConfiguredFeature<?,?> feature,double weight,List<Template> models) {}
-    record Rule(long salt,double count,List<Choice> choices,boolean woody,boolean tinyOnly) {
+    record Choice(ConfiguredFeature<?,?> feature,double weight,List<Template> models,boolean corner) {
+        Choice(ConfiguredFeature<?,?> feature,double weight,List<Template> models) { this(feature,weight,models,false); }
+    }
+    /** corner: nothing moves the feature sideways, so the game tries it at the corner of its chunk and nowhere else. */
+    record Rule(long salt,double count,List<Choice> choices,boolean woody,boolean tinyOnly,boolean corner) {
         Rule(long salt,double count,List<Choice> choices,boolean woody) {
             this(salt,count,choices,woody,choices.stream().allMatch(c -> c.models.stream()
-                    .allMatch(model -> model.height <= 2 && !model.woody)));
+                    .allMatch(model -> model.height <= 2 && !model.woody)),choices.stream().allMatch(Choice::corner));
         }
     }
     record Anchor(int x,int y,int z,long id,Template model) {}
@@ -178,8 +192,11 @@ final class PredictionFarDecoration {
 
     PredictionFarDecoration(ClientTerrainSampler sampler,boolean proxyEnvironment,int environmentStep,
                             java.util.function.BooleanSupplier current) {
-        currentBuild=current;
-        checkCurrent();
+        this(sampler, proxyEnvironment, environmentStep);
+        initialize(current);
+    }
+
+    PredictionFarDecoration(ClientTerrainSampler sampler, boolean proxyEnvironment, int environmentStep) {
         this.sampler=sampler;
         anchorGround=new PredictionFarGround(sampler);
         selections=new PredictionSharedCache<>(4096,8L<<20,SelectionPage::bytes);
@@ -189,8 +206,23 @@ final class PredictionFarDecoration {
         this.environmentStep=environmentStep;
         context=sampler.decorationContext();
         replaced=Collections.newSetFromMap(new IdentityHashMap<>());
+        cornerRules=List.of();
         biomeRules=new HashMap<>(); parsed=new IdentityHashMap<>(); densities=new IdentityHashMap<>(); templates=new IdentityHashMap<>(); audit=new ArrayList<>();
-        var registry=context.decorationAccess().registryOrThrow(Registries.PLACED_FEATURE);
+    }
+
+    void initialize(java.util.function.BooleanSupplier current) {
+        currentBuild = current;
+        try {
+            checkCurrent();
+            initializeBiomes();
+        } finally {
+            currentBuild = () -> true;
+        }
+    }
+
+    private void initializeBiomes() {
+        var registry=context.decorationAccess().registry(Registries.PLACED_FEATURE).orElse(null);
+        if (registry == null) return;
         var names=context.cacheBiomes();
         for(int index=0;index<names.size();index++) {
             checkCurrent();
@@ -200,36 +232,42 @@ final class PredictionFarDecoration {
             var rules=new ArrayList<Rule>();
             // Keep terrain-changing features, local modifications, ores and structures on the existing path.
             // Only the biome's visible VEGETAL_DECORATION stage is eligible for distant templates.
+            int ordinal = 0;
             if(features.size()>9) for(var entry:features.get(9)) {
+                int featureIndex = ordinal++;
                 PlacedFeature feature=entry.value();
                 List<Choice> choices=parsed.get(feature);
                 if(!parsed.containsKey(feature)) {
                     try { choices=parsePlaced(feature,0); }
-                    catch (java.util.concurrent.CancellationException | PredictionWorkDeferred cancelled) { throw cancelled; }
+                    catch (java.util.concurrent.CancellationException | PredictionWorkDeferred | PredictionBiomeCache.LookupFailure cancelled) { throw cancelled; }
                     catch (RuntimeException unsupported) { choices=List.of(); }
                     parsed.put(feature,choices);
                     var name=registry.getKey(feature);
                     audit.add(Map.of("feature",String.valueOf(name),"replaced",!choices.isEmpty(),
                             "choices",choices.size(),"featureType",String.valueOf(BuiltInRegistries.FEATURE.getKey(feature.feature().value().feature()))));
                 }
-                if(choices.isEmpty())continue;
-                double count=choices.stream().mapToDouble(Choice::weight).sum();
-                if(count<=0)continue;
-                boolean woody=choices.stream().anyMatch(c->c.models.stream().anyMatch(Template::woody));
-                String name=String.valueOf(registry.getKey(feature));
-                rules.add(new Rule(stringHash(name),count,choices,woody));
-                replaced.add(feature);
+                var key = registry.getKey(feature);
+                String name = key != null ? key.toString() : "inline/" + names.get(index) + "/9/" + featureIndex;
+                for(var part:choices.stream().collect(java.util.stream.Collectors.partitioningBy(Choice::corner)).values()) {
+                    double count=part.stream().mapToDouble(Choice::weight).sum();
+                    if(count<=0)continue;
+                    boolean woody=part.stream().anyMatch(c->c.models.stream().anyMatch(Template::woody));
+                    rules.add(new Rule(stringHash(name),count,part,woody));
+                    replaced.add(feature);
+                }
             }
             biomeRules.put(index,List.copyOf(rules));
         }
-        // The shared model must not retain the first job's cancellation closure or tile graph.
-        currentBuild=()->true;
     }
 
     private PredictionFarDecoration(PredictionFarDecoration model) {
         anchorGround=model.anchorGround;
         sampler=model.sampler; context=model.context; proxyEnvironment=model.proxyEnvironment; environmentStep=model.environmentStep;
         replaced=model.replaced; biomeRules=model.biomeRules; parsed=model.parsed;
+        // The biomes that share a feature have equal rules for it.
+        var corners=new LinkedHashSet<Rule>();
+        for(var rules:biomeRules.values())for(var rule:rules)if(rule.corner)corners.add(rule);
+        cornerRules=List.copyOf(corners);
         densities=model.densities;
         selections=model.selections;rotations=model.rotations;projections=model.projections;
         templates=model.templates; audit=model.audit;
@@ -271,6 +309,7 @@ final class PredictionFarDecoration {
     }
     private List<Choice> parsePlacedNew(PlacedFeature feature,int depth) {
         double count=1;
+        boolean moved=false;
         boolean surface = false;
         PlacementModifier offset = null;
         for(var modifier:feature.placement()) {
@@ -281,6 +320,7 @@ final class PredictionFarDecoration {
             if (modifier.getClass() == RandomOffsetPlacement.class) {
                 if (!surface || offset != null || depth != 0) return List.of();
                 offset = modifier;
+                moved=true;
                 continue;
             }
             Boolean dimensionAllowed = PredictionDimensionFilter.allows(modifier, context.profile().dimension());
@@ -290,6 +330,7 @@ final class PredictionFarDecoration {
             }
             String type=BuiltInRegistries.PLACEMENT_MODIFIER_TYPE.getKey(modifier.type()).getPath();
             if(type.equals("fast_poission") || type.equals("fast_poisson")) {
+                moved=true;
                 Double density=densities.get(modifier);
                 if(density==null) {
                     var sampled=PredictionFarPlacementCount.distantDensity(modifier,context.profile().seed(),this::checkCurrent);
@@ -319,6 +360,7 @@ final class PredictionFarDecoration {
             } else if(!Set.of("in_square","biome","heightmap","surface_water_depth_filter","block_predicate_filter").contains(type)) {
                 return List.of();
             }
+            moved|=type.equals("in_square");
         }
         var result=parseConfigured(feature.feature().value(),depth+1);
         if (offset != null) {
@@ -332,7 +374,8 @@ final class PredictionFarDecoration {
             count *= fraction;
         }
         double rate=count;
-        return result.stream().map(c->new Choice(c.feature,c.weight*rate,c.models)).toList();
+        boolean stays=!moved;
+        return result.stream().map(c->new Choice(c.feature,c.weight*rate,c.models,c.corner && stays)).toList();
     }
 
     private List<Choice> parseConfigured(ConfiguredFeature<?,?> feature,int depth) {
@@ -344,19 +387,19 @@ final class PredictionFarDecoration {
                 var choices=parsePlaced(child.feature.value(),depth+1);
                 if(choices.isEmpty())return List.of();
                 double weight=remaining*child.chance;
-                for(var choice:choices)out.add(new Choice(choice.feature,choice.weight*weight,choice.models));
+                for(var choice:choices)out.add(new Choice(choice.feature,choice.weight*weight,choice.models,choice.corner));
                 remaining*=1-child.chance;
             }
             var choices=parsePlaced(c.defaultFeature.value(),depth+1);
             if(choices.isEmpty())return List.of();
-            for(var choice:choices)out.add(new Choice(choice.feature,choice.weight*remaining,choice.models));
+            for(var choice:choices)out.add(new Choice(choice.feature,choice.weight*remaining,choice.models,choice.corner));
             return out;
         }
         if(feature.config() instanceof SimpleRandomFeatureConfiguration c) {
             for(var child:c.features) {
                 var choices=parsePlaced(child.value(),depth+1);
                 if(choices.isEmpty())return List.of();
-                for(var choice:choices)out.add(new Choice(choice.feature,choice.weight/c.features.size(),choice.models));
+                for(var choice:choices)out.add(new Choice(choice.feature,choice.weight/c.features.size(),choice.models,choice.corner));
             }
             return out;
         }
@@ -364,12 +407,12 @@ final class PredictionFarDecoration {
             for(var child:List.of(c.featureTrue,c.featureFalse)) {
                 var choices=parsePlaced(child.value(),depth+1);
                 if(choices.isEmpty())return List.of();
-                for(var choice:choices)out.add(new Choice(choice.feature,choice.weight*.5,choice.models));
+                for(var choice:choices)out.add(new Choice(choice.feature,choice.weight*.5,choice.models,choice.corner));
             }
             return out;
         }
         List<Template> models=templates.computeIfAbsent(feature,this::capture);
-        return models.isEmpty()?List.of():List.of(new Choice(feature,1,models));
+        return models.isEmpty()?List.of():List.of(new Choice(feature,1,models,true));
     }
 
     private List<Template> capture(ConfiguredFeature<?,?> feature) {
@@ -388,7 +431,7 @@ final class PredictionFarDecoration {
                 @Override public net.minecraft.resources.ResourceLocation predictionDimension() { return context.profile().dimension(); }
                 @Override public boolean isStateAtPosition(BlockPos p,java.util.function.Predicate<BlockState> predicate) {
                     boolean result=super.isStateAtPosition(p,predicate);
-                    if(p.getY()==GROUND_Y-1 && !placed().containsKey(p))soils.add(new GroundCondition(predicate,result));
+                    if(p.getY()==GROUND_Y-1 && !placed().containsKey(p) && !GroundCondition.replacingSoil())soils.add(new GroundCondition(predicate,result));
                     return result;
                 }
                 int writes;
@@ -420,8 +463,8 @@ final class PredictionFarDecoration {
                 boolean woody=cells.stream().anyMatch(c -> c.state.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock
                         || c.state.is(BlockTags.LOGS) || c.state.is(BlockTags.LEAVES));
                 results.add(new Template(List.copyOf(spans),cells.stream().mapToInt(Cell::y).max().orElse(0)+1,woody,Set.copyOf(soils)));
-            } catch(java.util.concurrent.CancellationException | PredictionWorkDeferred cancelled) {
-                throw cancelled;
+            } catch(java.util.concurrent.CancellationException | PredictionWorkDeferred | PredictionBiomeCache.LookupFailure passed) {
+                throw passed;
             } catch(RuntimeException unsupported) { templateFailures++; }
         }
         return List.copyOf(results);
@@ -489,7 +532,7 @@ final class PredictionFarDecoration {
         int chosen=0;
         if(ground.hasSurface() && !ground.hasFluid())for(var rule:biomeRules.getOrDefault(biome,List.of())) {
             // Each rule owns its random stream. A discarded rule cannot shift another tree.
-            if(omitTiny && rule.tinyOnly)continue;
+            if(rule.corner || omitTiny && rule.tinyOnly)continue;
             long cellHash=mix(root^rule.salt);
             int candidates=densityPlacements(rule.count*25.0/256.0,cellHash);
             for(int candidate=0;candidate<candidates;candidate++) {
@@ -501,21 +544,54 @@ final class PredictionFarDecoration {
                 if(!support.hasSurface() || support.hasFluid()
                         || support.biomeIndex()!=biome && !biomeRules.getOrDefault(support.biomeIndex(),List.of()).contains(rule))continue;
                 chosen++;
-                double value=unit(mix(hash^23))*rule.count;
-                Choice choice=rule.choices.get(rule.choices.size()-1);
-                for(var c:rule.choices){value-=c.weight;if(value<0){choice=c;break;}}
-                var model=choice.models.get((int)Long.remainderUnsigned(mix(hash^31),choice.models.size()));
-                if(omitTiny && model.height<=2 && !model.woody)continue;
-                if (model.terrestrial || !model.soils.isEmpty()) {
-                    var soil = BuiltInRegistries.BLOCK.byId(support.topBlockIndex()).defaultBlockState();
-                    if (model.terrestrial && (support.ice() || PredictionPlantSupport.unsuitable(soil))) continue;
-                    if (!supportsSoil(model,soil)) continue;
-                }
-                buffer.sites.add(new Anchor(x,support.surfaceY(),z,hash,model));
+                plant(rule,x,z,support,hash,buffer,omitTiny);
             }
         }
+        if(holdsChunkCorner(cx,cz))chosen+=selectCorner(chunkCorner(cx),chunkCorner(cz),root,buffer,omitTiny);
         buffer.selected=chosen;
         return biome;
+    }
+
+    /** The only block coordinate in this 5-block cell that can be the first one of a chunk. */
+    private static int chunkCorner(int cell) { return Math.floorDiv(cell*5+2,16)*16; }
+
+    private boolean holdsChunkCorner(int cx,int cz) {
+        return !cornerRules.isEmpty() && chunkCorner(cx)>=cx*5-2 && chunkCorner(cz)>=cz*5-2;
+    }
+
+    private int selectCorner(int x,int z,long root,SelectionBuffer buffer,boolean omitTiny) {
+        ClientColumnSample support=null;
+        int chosen=0;
+        for(var rule:cornerRules) {
+            if(omitTiny && rule.tinyOnly)continue;
+            checkCurrent();
+            long hash=mix(root^rule.salt);
+            // Repeated attempts meet at the same block, where one plant stands at most.
+            if(densityPlacements(Math.min(1,rule.count),hash)==0)continue;
+            if(support==null) {
+                support=previewGround==null ? anchorGround.sample(x,z,this::checkCurrent) : previewGround.sample(x,z);
+                if(previewGround==null)anchorSamples++;
+                if(!support.hasSurface() || support.hasFluid())return chosen;
+            }
+            if(!biomeRules.getOrDefault(support.biomeIndex(),List.of()).contains(rule))continue;
+            chosen++;
+            plant(rule,x,z,support,hash,buffer,omitTiny);
+        }
+        return chosen;
+    }
+
+    private static void plant(Rule rule,int x,int z,ClientColumnSample support,long hash,SelectionBuffer buffer,boolean omitTiny) {
+        double value=unit(mix(hash^23))*rule.count;
+        Choice choice=rule.choices.get(rule.choices.size()-1);
+        for(var c:rule.choices){value-=c.weight;if(value<0){choice=c;break;}}
+        var model=choice.models.get((int)Long.remainderUnsigned(mix(hash^31),choice.models.size()));
+        if(omitTiny && model.height<=2 && !model.woody)return;
+        if (model.terrestrial || !model.soils.isEmpty()) {
+            var soil = BuiltInRegistries.BLOCK.byId(support.topBlockIndex()).defaultBlockState();
+            if (model.terrestrial && (support.ice() || PredictionPlantSupport.unsuitable(soil))) return;
+            if (!supportsSoil(model,soil)) return;
+        }
+        buffer.sites.add(new Anchor(x,support.surfaceY(),z,hash,model));
     }
     private List<Span> rotated(Template model,int rotation) {
         if(rotation==0)return model.spans;
@@ -560,7 +636,8 @@ final class PredictionFarDecoration {
             checkCurrent(); anchors++;
             long root=anchorGround.root(gx,gz);
             int anchorX=anchorGround.x(gx,root),anchorZ=anchorGround.z(gz,root);
-            if(!PredictionDecorationRange.placementPoint(anchorX,anchorZ) || isCaptured(anchorX,anchorZ))continue;
+            // A chunk corner can lie in another chunk than the anchor of its cell. Every site is checked again below.
+            if((!PredictionDecorationRange.placementPoint(anchorX,anchorZ) || isCaptured(anchorX,anchorZ)) && !holdsChunkCorner(gx,gz))continue;
             List<Anchor> candidates;
             int biomeIndex;
             if(previewSites!=null) {

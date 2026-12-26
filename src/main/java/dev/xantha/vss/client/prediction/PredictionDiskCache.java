@@ -54,6 +54,9 @@ final class PredictionDiskCache implements AutoCloseable {
         final Map<Long, Long> surfaceInvalidations = new HashMap<>();
         long revision;
         boolean deleting;
+        PredictionDeletionJournal deletions;
+        // False while the journal of an earlier process could not be read: any record may be out of date.
+        boolean deletionsKnown;
     }
     private static final class Entry { volatile boolean valid = true; int users; long hintRevision; }
     record Key(int kind, int x, int z, int detail) {
@@ -62,6 +65,8 @@ final class PredictionDiskCache implements AutoCloseable {
         static Key surface(int x, int z, int settings) { return new Key(1, x, z, settings); }
         static Key voxels(int x, int z, int lod) { return new Key(4, x, z, lod); }
     }
+    // A journal key for the surfaces of one source column in every settings namespace.
+    private static final int SURFACE_COLUMN = -1;
     // Schema 3 includes surface features from their actual decoration stages.
     // Old empty/vegetation-only surface entries must regenerate; terrain stays reusable.
     private int schema(Key key) { return key.kind == 4 ? PredictionVoxelCache.VERSION
@@ -446,6 +451,8 @@ final class PredictionDiskCache implements AutoCloseable {
             if (shared.voxels == null) shared.voxels = new PredictionVoxelStorage(this.root);
             else shared.voxels.reopen();
             if (shared.regions == null) shared.regions = new PredictionRegionStorage(this.root, shared.voxels.regionOnly());
+            if (shared.deletions == null) shared.deletions = new PredictionDeletionJournal(this.root);
+            readDeletions();
             shared.active.values().forEach(entry -> entry.valid = false);
             shared.active.clear();
             maintenanceAtOpen = shared.regions.compactionStats();
@@ -458,6 +465,77 @@ final class PredictionDiskCache implements AutoCloseable {
             catch (IOException | RuntimeException failure) { error(failure); }
             scheduleMaintenance();
         }, 30, TimeUnit.SECONDS);
+        // Try again what an earlier session or process could not delete.
+        synchronized (shared) {
+            deleteLater();
+            if (!shared.deletionsKnown) readDeletionsLater(DELETION_READ_ATTEMPTS);
+        }
+    }
+
+    private static final int DELETION_READ_ATTEMPTS = 30;
+    private static final long DELETION_READ_RETRY_SECONDS = 1;
+
+    /** Another program may hold the journal for a moment, just as a world opens. Without it no record can be used. */
+    private void readDeletionsLater(int attempts) {
+        COMPACTIONS.schedule(() -> {
+            synchronized (shared) { if (closed || shared.owner != this || shared.deletionsKnown) return; }
+            readDeletions();
+            synchronized (shared) {
+                if (closed || shared.owner != this) return;
+                if (shared.deletionsKnown) deleteLater();
+                else if (attempts > 1) readDeletionsLater(attempts - 1);
+            }
+        }, DELETION_READ_RETRY_SECONDS, TimeUnit.SECONDS);
+    }
+
+    private void readDeletions() {
+        synchronized (shared) { if (shared.deletionsKnown) return; }
+        List<Key> keys;
+        try { keys = shared.deletions.load(); }
+        catch (IOException failure) {
+            error(failure);
+            warnStorage("VSS prediction cache cannot tell which of its records are out of date; it stays unused until it can: " + failure);
+            return;
+        }
+        synchronized (shared) {
+            // Another thread may have read, and since then changed, the list.
+            if (shared.deletionsKnown) return;
+            for (Key key : keys) {
+                if (key.kind == SURFACE_COLUMN) shared.surfaceInvalidations.putIfAbsent(surfaceColumn(key), ++shared.revision);
+                else shared.invalidations.putIfAbsent(key, ++shared.revision);
+            }
+            shared.deletionsKnown = true;
+        }
+    }
+
+    /**
+     * Notes in the journal what is out of date and not deleted yet.
+     * @param keep whether some of it could not be deleted
+     * @return whether the next process will know
+     */
+    private boolean noteDeletions(boolean keep) {
+        var keys = new ArrayList<Key>();
+        synchronized (shared) {
+            if (!shared.deletionsKnown) return false;
+            keys.addAll(shared.invalidations.keySet());
+            for (long column : shared.surfaceInvalidations.keySet())
+                keys.add(new Key(SURFACE_COLUMN, (int) (column >> 32), (int) column, 0));
+        }
+        if (!Files.isDirectory(root)) return true; // Nothing was ever stored.
+        try {
+            shared.deletions.store(keys, keep);
+            return true;
+        } catch (IOException failure) {
+            error(failure);
+            return false;
+        }
+    }
+
+    /** Called under the shared monitor. */
+    private void deleteLater() {
+        if (shared.deleting || shared.deletionsKnown && shared.invalidations.isEmpty() && shared.surfaceInvalidations.isEmpty()) return;
+        shared.deleting = true;
+        COMMITS.execute(this::drainInvalidations);
     }
 
     PredictionCacheMappings mappings() { return mappings; }
@@ -474,7 +552,9 @@ final class PredictionDiskCache implements AutoCloseable {
     private static long surfaceColumn(Key key) { return (long) key.x << 32 | key.z & 0xffffffffL; }
     /** Called under the shared monitor, including commit/read admission. */
     private boolean invalidated(Key key) {
-        return shared.invalidations.containsKey(key)
+        // Captured terrain (kind 3) is replaced, never invalidated.
+        return !shared.deletionsKnown && key.kind != 3
+                || shared.invalidations.containsKey(key)
                 || key.kind == 1 && shared.surfaceInvalidations.containsKey(surfaceColumn(key));
     }
 
@@ -489,8 +569,63 @@ final class PredictionDiskCache implements AutoCloseable {
         });
     }
 
-    boolean writeCapturedNode(Lease lease, PredictionCapturedTerrain.Node node) {
-        return write(lease, 6, output -> node.write(output, mappings, blockMappings));
+    /** Captured nodes encoded for one commit. Closing it ends their leases, and with them a commit that has not begun. */
+    final class CapturedRecords implements AutoCloseable {
+        private final List<Lease> leases = new ArrayList<>();
+        private final List<PredictionRegionStorage.Payload> mips = new ArrayList<>(), leaves = new ArrayList<>();
+        boolean valid() { return leases.stream().allMatch(Lease::valid); }
+        @Override public void close() { leases.forEach(Lease::close); }
+    }
+
+    /** Encodes on the calling worker. The caller closes the result after {@link #commitCaptured}. */
+    CapturedRecords encodeCaptured(Map<Key, PredictionCapturedTerrain.Node> nodes) {
+        var records = new CapturedRecords();
+        try {
+            for (var entry : nodes.entrySet()) {
+                Lease lease = lease(entry.getKey());
+                records.leases.add(lease);
+                var bytes = new ByteArrayOutputStream();
+                encode(lease, 6, output -> entry.getValue().write(output, mappings, blockMappings), bytes);
+                (lease.key.detail == 0 ? records.leaves : records.mips)
+                        .add(new PredictionRegionStorage.Payload(lease.key, bytes.toByteArray()));
+            }
+            return records;
+        } catch (IOException | RuntimeException failure) {
+            records.close();
+            error(failure);
+            throw new IllegalStateException("capture persistence failed", failure);
+        }
+    }
+
+    /**
+     * Blocks the calling worker until the commit thread has stored the records. The leaves go last: a column is complete
+     * once its leaf is stored, and a commit that ends before that leaves at most mips, which the column's next put keeps.
+     *
+     * @return whether all records are stored
+     */
+    boolean commitCaptured(CapturedRecords records) {
+        if (!records.valid() || Thread.currentThread().isInterrupted()) return false;
+        var result = new CompletableFuture<Boolean>();
+        COMMITS.execute(() -> {
+            boolean committed = false;
+            try {
+                committed = shared.regions.writeAll(records.mips, records.leaves, () -> acceptsCaptured(records));
+                if (committed) for (Lease lease : records.leases) committed(lease.key);
+            } catch (IOException | RuntimeException failure) { error(failure); }
+            finally { result.complete(committed); }
+        });
+        try { return result.get(); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        catch (ExecutionException failure) { error(failure); }
+        return false;
+    }
+
+    private boolean acceptsCaptured(CapturedRecords records) {
+        synchronized (shared) {
+            // A closing manager cannot tell the stored tiles about new ground any more. Without its leaf the column
+            // counts as new in the next session, which does.
+            return !finishing && records.valid() && records.leases.stream().noneMatch(lease -> invalidated(lease.key));
+        }
     }
 
     record TerrainData(ClientColumnSample[] samples, long colorFingerprint,
@@ -543,6 +678,7 @@ final class PredictionDiskCache implements AutoCloseable {
             for (int i = 0; i < biomeCount; i++) biomes[i] = mappings.biomeId(input.readUTF());
         }
         ClientColumnSample[] samples = new ClientColumnSample[size];
+        int[] intervals = new int[0];
         for (int i = 0; i < size; i++) {
             int y = input.readInt(), fluidY = input.readInt(), biome = input.readInt();
             biome = biomes != null ? biomes[index(biome, biomes.length)]
@@ -555,13 +691,14 @@ final class PredictionDiskCache implements AutoCloseable {
             PredictionColumnVolume volume = null;
             if (version >= 3 && input.readBoolean()) {
                 int runs = bounded(input.readInt(), PredictionColumnVolume.MAX_RUNS);
-                int[] intervals = new int[runs * 4];
-                for (int r = 0; r < intervals.length; r += 4) {
+                int words = runs * 4;
+                if (intervals.length < words) intervals = new int[words];
+                for (int r = 0; r < words; r += 4) {
                     intervals[r] = input.readInt(); intervals[r + 1] = input.readInt();
                     intervals[r + 2] = palette[index(input.readInt(), palette.length)];
                     intervals[r + 3] = input.readUnsignedByte();
                 }
-                volume = PredictionColumnVolume.takeDecoded(intervals);
+                volume = words == 0 ? PredictionColumnVolume.empty() : new PredictionColumnVolume(intervals, words);
             }
             samples[i] = new ClientColumnSample(y, fluidY, biome, top, structure, tree, density, height, fluid, flags,
                     ground, under, deep, bottom, lowerTop, lowerBottom, floor, volume);
@@ -1027,16 +1164,19 @@ final class PredictionDiskCache implements AutoCloseable {
 
     private void fallbackVoxels(IOException failure) throws IOException {
         sqliteFailures.increment();
-        // A short-lived lock must not permanently strand a healthy database.
-        String reason = String.valueOf(failure.getMessage()).toLowerCase(Locale.ROOT);
-        if (reason.contains("locked") || reason.contains("busy")) throw failure;
+        // A failure that passes must not strand a healthy database.
+        if (!shared.voxels.unusable(failure)) throw failure;
+        isolateVoxels(failure);
+    }
+
+    private void isolateVoxels(IOException failure) throws IOException {
         shared.voxels.isolate(shared.regions);
         synchronized (shared) {
             voxelWrites.clear();
             terrainWriteColumns.keySet().removeIf(key -> key.kind == 4);
             terrainHints.clear();
         }
-        warnStorage("VSS prediction SQLite unavailable; using isolated region files. Existing database retained.");
+        warnStorage("VSS prediction SQLite unavailable; using isolated region files until the next start clears the voxel cache.");
         error(failure);
     }
 
@@ -1134,26 +1274,31 @@ final class PredictionDiskCache implements AutoCloseable {
                 item.getValue().valid = false;
                 return true;
             });
-            if (!shared.deleting && (!shared.invalidations.isEmpty() || !shared.surfaceInvalidations.isEmpty())) {
-                shared.deleting = true;
-                COMMITS.execute(this::drainInvalidations);
-            }
+            deleteLater();
         }
     }
 
     private void drainInvalidations() {
         Map<Key, Long> pending;
         Map<Long, Long> surfaces;
+        readDeletions();
         synchronized (shared) {
             pending = new HashMap<>(shared.invalidations);
             surfaces = new HashMap<>(shared.surfaceInvalidations);
         }
+        boolean noted = noteDeletions(false);
         var failures = shared.regions.deleteAll(pending.keySet());
         var voxelKeys = pending.keySet().stream().filter(key -> key.kind == 4 && !failures.containsKey(key)).toList();
         try { shared.voxels.deleteAll(voxelKeys); }
         catch (IOException failure) {
-            try { fallbackVoxels(failure); }
-            catch (IOException unavailable) { for (Key key : voxelKeys) failures.put(key, unavailable); }
+            // Unlike a failed write this leaves rows that must not be read again. The journal holds them back,
+            // and without it only giving up the database does.
+            IOException kept = failure;
+            if (!noted || shared.voxels.unusable(failure)) {
+                try { isolateVoxels(failure); kept = null; }
+                catch (IOException unavailable) { kept = unavailable; }
+            }
+            if (kept != null) for (Key key : voxelKeys) failures.put(key, kept);
         }
         var surfaceFailures = shared.regions.deleteSurfaces(surfaces.keySet());
         for (var entry : pending.entrySet()) {
@@ -1161,8 +1306,8 @@ final class PredictionDiskCache implements AutoCloseable {
             if (failure == null) {
                 synchronized (shared) { shared.invalidations.remove(entry.getKey(), entry.getValue()); }
             } else {
-                // Leave a tombstone in memory: a failed deletion must not let
-                // stale data re-enter the current world. No hot retry loop.
+                // Leave a tombstone in memory and in the journal: a failed deletion must not let
+                // stale data re-enter this world or the next session. No hot retry loop.
                 error(failure);
             }
         }
@@ -1172,6 +1317,10 @@ final class PredictionDiskCache implements AutoCloseable {
                 synchronized (shared) { shared.surfaceInvalidations.remove(entry.getKey(), entry.getValue()); }
             } else error(failure); // Keep the coordinate tombstone on failed deletion, without a hot retry.
         }
+        boolean failed = !failures.isEmpty() || !surfaceFailures.isEmpty();
+        noted = noteDeletions(failed);
+        if (failed) warnStorage(noted ? "VSS prediction cache could not delete some out-of-date records; they stay unused until it can"
+                : "VSS prediction cache could neither delete some out-of-date records nor note them; the next start may show them");
         synchronized (shared) {
             shared.deleting = false;
             boolean newWork = shared.invalidations.entrySet().stream().anyMatch(entry -> !Objects.equals(pending.get(entry.getKey()), entry.getValue()))
@@ -1438,6 +1587,7 @@ final class PredictionDiskCache implements AutoCloseable {
                         if (shared.owner != null) return;
                         try { shared.regions.close(); } catch (IOException failure) { error(failure); }
                         try { shared.voxels.close(); } catch (IOException failure) { error(failure); }
+                        try { shared.deletions.close(); } catch (IOException failure) { error(failure); }
                     }
                 }));
             }

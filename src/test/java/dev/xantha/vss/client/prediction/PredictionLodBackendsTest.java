@@ -120,6 +120,17 @@ class PredictionLodBackendsTest {
         assertNotEquals(storage.directory(a), storage.directory(PredictionLodBackends.open(context(generator(1, 100)))));
         a.close(); b.close(); c.close();
     }
+    @Test void theServersFeatureOrderDoesNotMoveAProvidersCache() {
+        PredictionLodBackends.register("example:lod", 1, 5, ignored -> (x, z, step) -> sample(120));
+        var storage = new PredictionCacheStorage(cache, null);
+        var directories = new java.util.HashSet<Path>();
+        for (String order : new String[] {"[]", "[[\"test:a\",\"test:b\"]]", "[[\"test:b\",\"test:a\"]]"}) {
+            var generator = generator(1, 100);
+            if (!order.equals("[]")) generator.add(dev.xantha.vss.common.worldgen.WorldgenFeatureSteps.FIELD, com.google.gson.JsonParser.parseString(order));
+            try (var sampler = PredictionLodBackends.open(context(generator))) { directories.add(storage.directory(sampler)); }
+        }
+        assertEquals(1, directories.size());
+    }
     @Test void disposalIsIdempotentAndFailedFactoryReleasesInitializedResources() {
         var closes = new AtomicInteger();
         PredictionLodBackends.register("example:lod", 1, 1, ignored -> new PredictionLodSource() {
@@ -187,6 +198,62 @@ class PredictionLodBackendsTest {
         try (var sampler = PredictionLodBackends.open(noiseContext(generator(1, 90)))) {
             assertEquals(List.of("minecraft:plains"), sampler.cacheBiomes());
             assertEquals(0, sampler.captureBiomeIndex(biome(net.minecraft.world.level.biome.Biomes.PLAINS), 7));
+        }
+    }
+    private static JsonObject registries(String... biomes) {
+        var result = TerrainPredictionFixtures.emptyRegistries();
+        for (String biome : biomes) result.getAsJsonObject("biomes").add(biome, com.google.gson.JsonParser.parseString("""
+                {"has_precipitation":false,"temperature":0.5,"downfall":0.5,"carvers":{},"features":[],"spawners":{},"spawn_costs":{},
+                 "effects":{"sky_color":0,"fog_color":0,"water_color":0,"water_fog_color":0}}
+                """));
+        return result;
+    }
+    private static JsonObject reversed(JsonObject value) {
+        var result = new JsonObject();
+        for (String key : com.google.common.collect.Lists.reverse(value.keySet().stream().toList()))
+            result.add(key, value.get(key) instanceof JsonObject child ? reversed(child) : value.get(key));
+        return result;
+    }
+    /** One launch: the server hashes the bytes it sends, whatever their order, and the client decodes them. */
+    private static ClientTerrainSampler launch(JsonObject generator, JsonObject registries) throws Exception {
+        byte[] sent = registries.toString().getBytes(StandardCharsets.UTF_8), root = generator.toString().getBytes(StandardCharsets.UTF_8);
+        var profile = new DimensionProfile(ResourceLocation.withDefaultNamespace("the_end"), 42, -64, 384,
+                "example.Generator", "custom", java.util.Arrays.hashCode(sent), 0, root.length, root);
+        return ClientWorldgenProfileDecoder.decode(new WorldgenProfileS2CPayload(WorldgenProfileS2CPayload.FORMAT_VERSION, 42, 1,
+                0, sent.length, sent, List.of(profile)), TerrainPredictionFixtures.access()).values().iterator().next();
+    }
+    @Test void savedTilesSurviveReorderedBytesButNotAnotherGeneratorOrRegistry() throws Exception {
+        PredictionLodBackends.register("example:lod", 1, 3, context -> (x, z, step) -> sample(120));
+        var known = registries("test:void", "test:island");
+        var structure = known.deepCopy();
+        structure.add("structures", com.google.gson.JsonParser.parseString("""
+                {"test:hut":{"type":"minecraft:swamp_hut","biomes":[],"step":"surface_structures","spawn_overrides":{}}}
+                """));
+        var first = launch(generator(1, 90), known);
+        var again = launch(reversed(generator(1, 90)), reversed(known));
+        assertNotEquals(first.profile().fingerprint(), again.profile().fingerprint());
+        assertFalse(java.util.Arrays.equals(first.profile().generatorData(), again.profile().generatorData()));
+        assertEquals(first.predictionCacheNamespace(), again.predictionCacheNamespace());
+
+        var key = new PredictionTileManager.PredictionTileKey(net.minecraft.world.level.Level.END, -2, 3, 0);
+        var diskKey = PredictionDiskCache.Key.voxels(-2, 3, 0);
+        byte[] identity = PredictionVoxelCache.identity(first);
+        try (var disk = new PredictionDiskCache(cache, 77); var lease = disk.lease(diskKey)) {
+            assertTrue(disk.writeVoxelsLater(lease, PredictionVoxelCacheTest.tile(key, 16, true), 3, identity)
+                    .get(10, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        try (var disk = new PredictionDiskCache(cache, 77); var lease = disk.lease(diskKey)) {
+            assertNotNull(disk.readVoxels(lease, key, 3, PredictionVoxelCache.identity(again)));
+            for (var changed : List.of(launch(generator(1, 91), known), launch(generator(2, 90), known),
+                    launch(generator(1, 90), registries("test:void", "test:island", "test:coast")),
+                    launch(generator(1, 90), registries("test:void")), launch(generator(1, 90), structure)))
+                assertNull(disk.readVoxels(lease, key, 3, PredictionVoxelCache.identity(changed)), changed.predictionCacheNamespace());
+            // A name that does not end with both digests still binds the raw bytes.
+            first.bindPredictionBackend("test", first.predictionCacheNamespace() + "|unknown");
+            again.bindPredictionBackend("test", again.predictionCacheNamespace() + "|unknown");
+            assertFalse(java.util.Arrays.equals(PredictionVoxelCache.identity(first), PredictionVoxelCache.identity(again)));
+        } finally {
+            PredictionCacheTestFiles.awaitBackgroundClose();
         }
     }
     @Test void changedPaletteCannotRestoreMeshesWithTheOldBiomeIndices() {

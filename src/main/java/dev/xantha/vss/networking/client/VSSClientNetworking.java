@@ -299,12 +299,12 @@ public final class VSSClientNetworking {
         } else {
             predictionOptionKnown = false;
             lastPredictionActive = false;
-            ModCompat.onDisconnect();
             LodRequestManager manager = requestManager;
             requestManager = null;
             if (manager != null) {
                 manager.disconnect();
             }
+            ModCompat.onDisconnect();
             FarPlayerClientRenderer.clear();
             COLUMN_PROCESSOR.shutdown();
         }
@@ -595,8 +595,9 @@ public final class VSSClientNetworking {
     public static void onClientLogin(ClientPlayerNetworkEvent.LoggingIn event) {
         dev.xantha.vss.client.prediction.PredictionTemplateRepository.reset();
         WORLDGEN_ASSEMBLY.clear();
-        dev.xantha.vss.compat.StrictLodVisibility.reset();
         ClientPredictionState.clear();
+        if (requestManager != null) requestManager.disconnect();
+        dev.xantha.vss.compat.StrictLodVisibility.reset();
         ModCompat.onDisconnect();
         serverEnabled = false;
         serverLodDistance = 0;
@@ -823,9 +824,7 @@ public final class VSSClientNetworking {
         PREDICTION_CAPABILITY_SYNC.reset();
         predictionOptionKnown = false;
         lastPredictionActive = false;
-        dev.xantha.vss.compat.StrictLodVisibility.reset();
         ClientPredictionState.clear();
-        ModCompat.onDisconnect();
         LodRequestManager manager = requestManager;
         requestManager = null;
         serverEnabled = false;
@@ -838,6 +837,8 @@ public final class VSSClientNetworking {
         if (manager != null) {
             manager.disconnect();
         }
+        dev.xantha.vss.compat.StrictLodVisibility.reset();
+        ModCompat.onDisconnect();
         ClientLodPresenceCache.flush();
         FarPlayerClientRenderer.clear();
         COLUMN_PROCESSOR.shutdown();

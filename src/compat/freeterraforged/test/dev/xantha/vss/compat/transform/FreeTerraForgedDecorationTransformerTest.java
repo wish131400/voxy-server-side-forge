@@ -38,6 +38,33 @@ class FreeTerraForgedDecorationTransformerTest {
         assertEquals("randomState",calls.get(0).name);
     }
 
+    @Test void forgeSrgChanceLookupUsesTheSameVerifiedContextBridge() throws Exception {
+        var node = new ClassNode();
+        node.name = "raccoonman/reterraforged/world/worldgen/feature/chance/ElevationChanceModifier";
+        var method = new MethodNode(1,"getValue",
+                "(Lraccoonman/reterraforged/world/worldgen/feature/chance/ChanceContext;Lnet/minecraft/world/level/levelgen/feature/FeaturePlaceContext;)F",null,null);
+        node.methods.add(method);
+        method.instructions.add(new InsnNode(org.objectweb.asm.Opcodes.ACONST_NULL));
+        method.instructions.add(new MethodInsnNode(org.objectweb.asm.Opcodes.INVOKEINTERFACE,
+                "net/minecraft/world/level/WorldGenLevel","m_6018_","()Lnet/minecraft/server/level/ServerLevel;",true));
+        method.instructions.add(new MethodInsnNode(org.objectweb.asm.Opcodes.INVOKEVIRTUAL,
+                "net/minecraft/server/level/ServerLevel","m_7726_","()Lnet/minecraft/server/level/ServerChunkCache;",false));
+        method.instructions.add(new MethodInsnNode(org.objectweb.asm.Opcodes.INVOKEVIRTUAL,
+                "net/minecraft/server/level/ServerChunkCache","m_214994_","()Lnet/minecraft/world/level/levelgen/RandomState;",false));
+        method.instructions.add(new InsnNode(org.objectweb.asm.Opcodes.POP));
+        method.instructions.add(new InsnNode(org.objectweb.asm.Opcodes.FCONST_1));
+        method.instructions.add(new InsnNode(org.objectweb.asm.Opcodes.FRETURN));
+        method.maxStack=1;method.maxLocals=3;
+        assertEquals(1,FreeTerraForgedDecorationTransformer.instrument(node));
+        assertEquals(0,FreeTerraForgedDecorationTransformer.instrument(node));
+        new Analyzer<>(new BasicVerifier()).analyze(node.name,method);
+        var calls=java.util.stream.StreamSupport.stream(method.instructions.spliterator(),false)
+                .filter(i->i instanceof MethodInsnNode).map(i->(MethodInsnNode)i).toList();
+        assertEquals(1,calls.size());
+        assertTrue(calls.get(0).owner.endsWith("/FreeTerraForgedDecorationContext"));
+        assertEquals("positionState",calls.get(0).name);
+    }
+
     @Test
     @EnabledIfSystemProperty(named="vss.freeTerraForgedJar", matches=".+")
     void releasedPlacementKeepsAlgorithmsAndGetsOnlyReadOnlyContextBridges() throws Exception {

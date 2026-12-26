@@ -57,6 +57,7 @@ class PredictionBackendSelectionTest {
         runtime.addProperty("tag_sequence",5);
         runtime.getAsJsonObject("biome_replacement").addProperty("path","F:/new/config.json");
         runtime.getAsJsonObject("biome_replacement").addProperty("revision",8);
+        moved.add(dev.xantha.vss.common.worldgen.WorldgenFeatureSteps.FIELD,new com.google.gson.JsonArray());
         assertEquals(dev.xantha.vss.common.worldgen.WorldgenJson.cacheSha256(generator),dev.xantha.vss.common.worldgen.WorldgenJson.cacheSha256(moved));
         assertArrayEquals(voxelIdentity(generator),voxelIdentity(moved));
         runtime.getAsJsonObject("biome_replacement").addProperty("content","{changed:true}");
@@ -64,6 +65,19 @@ class PredictionBackendSelectionTest {
         assertFalse(java.util.Arrays.equals(voxelIdentity(generator),voxelIdentity(moved)));
         runtime.getAsJsonObject("biome_replacement").addProperty("content","{}");runtime.addProperty("resource_fingerprint","changed-pack");
         assertNotEquals(dev.xantha.vss.common.worldgen.WorldgenJson.cacheSha256(generator),dev.xantha.vss.common.worldgen.WorldgenJson.cacheSha256(moved));
+    }
+    @Test void reTerraForgedWorldsRejectRecordsFromBeforeTheirChanceForests() {
+        for (var variant : dev.xantha.vss.common.worldgen.FreeTerraForgedVariant.values()) {
+            var generator = JsonParser.parseString("{\"settings\":{},\"biome_source\":{\"type\":\"minecraft:fixed\"},\"vss_freeterraforged\":true,\"vss_original_stages\":{}}").getAsJsonObject();
+            generator.addProperty("vss_freeterraforged_variant", variant.namespace);
+            var current = sampler();
+            var early = new PredictionCacheSampler(current.profile(), dev.xantha.vss.testutil.TerrainPredictionFixtures.noise().getBiomeSource(), null);
+            PredictionBackendSelection.bind(current, generator, new JsonObject());
+            PredictionBackendSelection.bind(early, generator.deepCopy(), new JsonObject());
+            assertEquals(variant == dev.xantha.vss.common.worldgen.FreeTerraForgedVariant.LEGACY,
+                    current.predictionCacheNamespace().contains(":rtf-features-r1:staged-worldgen-r4:"), current.predictionCacheNamespace());
+            assertEquals(current.predictionCacheNamespace(), early.predictionCacheNamespace());
+        }
     }
     private static byte[] voxelIdentity(JsonObject generator) {
         byte[] data=generator.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);

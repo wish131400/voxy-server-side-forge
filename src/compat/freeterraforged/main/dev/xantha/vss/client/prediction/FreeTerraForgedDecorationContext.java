@@ -27,6 +27,12 @@ public final class FreeTerraForgedDecorationContext {
         return ((WorldGenLevel) world).getLevel().getChunkSource().randomState();
     }
 
+    /** A template stamp has no real world position from which to read a chance modifier. */
+    public static Object positionState(Object world) {
+        return world instanceof dev.xantha.vss.client.prediction.feature.FeatureStampLevel stamp
+                && !stamp.atWorldPositions() ? null : randomState(world);
+    }
+
     public static Object templateServer(Object world, Class<?> api) {
         var owner = context(world);
         if (owner != null) {

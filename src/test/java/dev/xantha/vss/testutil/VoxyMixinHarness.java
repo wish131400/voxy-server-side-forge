@@ -35,6 +35,8 @@ public final class VoxyMixinHarness extends MixinServiceAbstract implements ICla
         }
     }
 
+    private final java.util.Map<String,String> configurations = new java.util.LinkedHashMap<>();
+
     public byte[] apply(String name) throws Exception {
         if (transformer == null) {
             var instance = MixinService.class.getDeclaredMethod("getInstance");
@@ -49,6 +51,7 @@ public final class VoxyMixinHarness extends MixinServiceAbstract implements ICla
             MixinBootstrap.init();
             MixinEnvironment.getCurrentEnvironment().setSide(MixinEnvironment.Side.CLIENT);
             Mixins.addConfiguration("vss.ingest.test.mixins.json");
+            configurations.keySet().forEach(Mixins::addConfiguration);
             var constructor = Class.forName("org.spongepowered.asm.mixin.transformer.MixinTransformer")
                     .getDeclaredConstructor();
             constructor.setAccessible(true);
@@ -60,6 +63,18 @@ public final class VoxyMixinHarness extends MixinServiceAbstract implements ICla
         }
         if (bytes == null) throw new ClassNotFoundException(name);
         return transformer.transformClass(MixinEnvironment.getCurrentEnvironment(), name, bytes);
+    }
+
+    /** The merged copy of an applied mixin's inner class, which only the transformer has. Null for any other name. */
+    public byte[] generate(String name) {
+        return transformer.generateClass(MixinEnvironment.getCurrentEnvironment(), name);
+    }
+
+    /** A host mod's own configuration applied beside the VSS one, such as the mixin a VSS patch repairs. */
+    public VoxyMixinHarness addConfiguration(String name, String json) {
+        if (transformer != null) throw new IllegalStateException("Mixin already prepared");
+        configurations.put(name, json);
+        return this;
     }
 
     /** Fixture variants are installed before Sponge prepares any target metadata. */
@@ -88,6 +103,7 @@ public final class VoxyMixinHarness extends MixinServiceAbstract implements ICla
     @Override public Collection<String> getPlatformAgents() { return List.of(); }
     @Override public IContainerHandle getPrimaryContainer() { return new ContainerHandleVirtual("VSS ingest tests"); }
     @Override public InputStream getResourceAsStream(String name) {
+        if (configurations.containsKey(name)) return new ByteArrayInputStream(configurations.get(name).getBytes(StandardCharsets.UTF_8));
         if (name.equals("vss.ingest.test.mixins.json"))
             return new ByteArrayInputStream(configuration.getBytes(StandardCharsets.UTF_8));
         byte[] bytes = classes.get(name);
