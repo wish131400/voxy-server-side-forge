@@ -99,7 +99,10 @@ fn output(env: &mut JNIEnv, value: Result<Value>) -> jstring {
 }
 fn guarded<T>(call: impl FnOnce() -> Result<T>) -> Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
-        .unwrap_or_else(|_| Err("native worldgen panicked; discard this job".into()))
+        .unwrap_or_else(|cause| match cause.downcast::<crate::freeterraforged_cells::ReadError>() {
+            Ok(error) => Err(format!("FTF cell read failed: {}", error.0)),
+            Err(_) => Err("native worldgen panicked; discard this job".into()),
+        })
 }
 
 #[no_mangle]
@@ -214,7 +217,8 @@ pub extern "system" fn Java_dev_xantha_vss_client_prediction_RustWorldgenBackend
                 .cloned().ok_or("closed/invalid palette handle")?),
             None => None,
         };
-        let world = Arc::new(World::new_with_palette(seed, zoom, document, palette)?);
+        let cells = crate::freeterraforged_cells::bind(&mut e, &document)?;
+        let world = Arc::new(World::with_cells(seed, zoom, document, palette, cells)?);
         let mut map = worlds().lock().map_err(|_| "world lock")?;
         if map.len() >= 4 {
             return Err("world handle budget exceeded".into());

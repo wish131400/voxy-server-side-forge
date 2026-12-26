@@ -2,6 +2,7 @@ package dev.xantha.vss.client;
 
 import com.google.common.collect.ImmutableList;
 import dev.xantha.vss.common.VSSLogger;
+import dev.xantha.vss.config.PredictionDetail;
 import dev.xantha.vss.config.VSSClientConfig;
 import dev.xantha.vss.config.VSSServerConfig;
 import dev.xantha.vss.networking.client.VSSClientNetworking;
@@ -409,6 +410,15 @@ public final class VSSVoxyOptionsIntegration {
                         .setControl(TickBoxControl::new)
                         .setBinding((config, value) -> config.enablePredictionLoading = value, config -> config.enablePredictionLoading)
                         .setImpact(OptionImpact.HIGH).build())
+                .add(OptionImpl.createBuilder(int.class, clientStorage)
+                        .setName(Component.translatable("vss.voxy_options.prediction_detail"))
+                        .setTooltip(Component.translatable("vss.voxy_options.prediction_detail.tooltip"))
+                        .setControl(option -> new SliderControl(option, 0,
+                                PredictionDetail.maxOption(VSSClientConfig.CONFIG.predictionDetail), 1,
+                                VSSVoxyOptionsIntegration::formatPredictionDetail))
+                        .setBinding((config, value) -> config.predictionDetail = PredictionDetail.option(value).configName(),
+                                config -> PredictionDetail.fromName(config.predictionDetail).ordinal())
+                        .setImpact(OptionImpact.HIGH).build())
                 .add(tierOption)
                 .add(threadOption)
                 .build());
@@ -602,5 +612,9 @@ public final class VSSVoxyOptionsIntegration {
                 VSSServerNetworking.bumpAndRefreshSessionConfigs(minecraft.getSingleplayerServer());
             }
         }
+    }
+
+    private static Component formatPredictionDetail(int value) {
+        return Component.translatable("vss.voxy_options.prediction_detail." + PredictionDetail.option(value).configName());
     }
 }
