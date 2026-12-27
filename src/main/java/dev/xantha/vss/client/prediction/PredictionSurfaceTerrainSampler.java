@@ -7,7 +7,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ProtoChunk;
 
 /** Keeps full surface hooks when native density is unavailable or a custom density requires Java. */
-final class PredictionSurfaceTerrainSampler extends ClientTerrainSampler {
+final class PredictionSurfaceTerrainSampler extends ClientTerrainSampler implements PredictionExteriorGrid {
     private final ClientTerrainSampler source;
     private final PredictionSurfaceStage surfaces;
     private final PredictionChunkTerrain terrain;
@@ -128,15 +128,29 @@ final class PredictionSurfaceTerrainSampler extends ClientTerrainSampler {
                                     java.util.function.BooleanSupplier current) {
         surfaces.reuseGrid(baseX, baseZ, step, grid, samples, current);
     }
+    @Override boolean preferChunkSurfaceGrid(int stepBlocks) {
+        return stepBlocks == 1 && nativeTerrain != null && cells.get() == Cells.VERIFIED;
+    }
     @Override boolean supportsFarDecorations(){return source.supportsFarDecorations();}
     @Override void refineSurfaceChunk(int baseX,int baseZ,int step,int grid,ClientColumnSample[] samples,
             int fromX,int toX,int fromZ,int toZ,java.util.function.BooleanSupplier current) {
         surfaces.refineChunk(baseX,baseZ,step,grid,samples,fromX,toX,fromZ,toZ,current);
     }
+    private final PredictionExteriorBatch exterior = new PredictionExteriorBatch();
+
+    @Override public boolean fillExterior(int x, int z, int chunks, ClientColumnSample[] samples,
+            int offset, int stride, java.util.function.BooleanSupplier current) {
+        boolean filled = exterior.fill(nativeTerrain, surfaces, () -> cells.get() == Cells.VERIFIED,
+                x, z, chunks, samples, offset, stride, current);
+        if (filled) nativeChunks.add(chunks * chunks);
+        return filled;
+    }
+
     @Override java.util.Map<String, ?> samplingPerformance() {
         var statistics = new java.util.LinkedHashMap<String, Object>(source.samplingPerformance());
         statistics.put("surfaceChunks", surfaces.performanceSnapshot());
         if (nativeTerrain != null) {
+            exterior.describe(statistics);
             statistics.put("nativeCellChunks",nativeChunks.sum());
             statistics.put("nativeCellStatus",cells.get().name());
         }
