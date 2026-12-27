@@ -60,6 +60,7 @@ class VoxyStorageBytecodeTest {
                     assertEquals(1, node.methods.stream().filter(m -> m.name.equals("vss$coveragePersistenceReady")).count());
                     ClassWriter writer = new ClassWriter(0); node.accept(writer);
                     assertTrue(writer.toByteArray().length > 0);
+                    if (target.equals(ENGINE)) assertCloseObservedAfterFlush(node, path);
                     if (target.equals(CLIENT)) {
                         var identity = read(zip, "me/cortex/voxy/commonImpl/WorldIdentifier");
                         for (String field : List.of("key", "dimension", "biomeSeed"))
@@ -78,6 +79,15 @@ class VoxyStorageBytecodeTest {
         }
         assertTrue(checked >= 2);
         System.out.println("Verified native storage and identity bytecode targets: " + checked);
+    }
+
+    private static void assertCloseObservedAfterFlush(ClassNode engine, String path) {
+        assertEquals(1, engine.methods.stream().filter(m -> m.name.equals("vss$storageCloseReady")).count(), path);
+        MethodNode free = engine.methods.stream().filter(m -> m.name.equals("free") && m.desc.equals("()V")).findFirst().orElseThrow();
+        List<String> order = new ArrayList<>();
+        for (var instruction : free.instructions) if (instruction instanceof MethodInsnNode call
+                && (call.owner.endsWith("SectionStorage") || call.name.equals("flushed"))) order.add(call.name);
+        assertEquals(List.of("flush", "flushed", "close"), order, path);
     }
 
     @Test void unknownStorageLayoutsReceiveNoPartialMutation() throws Exception {
@@ -216,8 +226,21 @@ class VoxyStorageBytecodeTest {
 
     @Test void actualNativeSaveBodyExecutesAndRethrowsFailuresWithoutPersistingFalseAuthority() throws Exception {
         VoxyRealCoveragePersistence.reset();
-        String path = Arrays.stream(System.getProperty("vss.coverageVoxyJars").split("[|]"))
-                .filter(p -> p.contains("neo-voxy-0.3.1-forge-client")).findFirst().orElseThrow();
+        String path = null;
+        // The fixture executes the direct saver, not the batched interface tested above.
+        for (String candidate : System.getProperty("vss.coverageVoxyJars").split("[|]")) {
+            try (ZipFile zip = new ZipFile(candidate)) {
+                var service = read(zip, SAVER);
+                boolean direct = service.methods.stream().flatMap(m -> Arrays.stream(m.instructions.toArray()))
+                        .anyMatch(i -> i instanceof MethodInsnNode call && call.name.equals("saveSection")
+                                && call.owner.equals("me/cortex/voxy/common/config/section/SectionStorage"));
+                if (direct && read(zip, STORAGE).fields.stream().anyMatch(f -> f.name.equals("MEMORY_CACHE"))) {
+                    path = candidate;
+                    break;
+                }
+            }
+        }
+        assertNotNull(path, "Matrix must include a native direct saver with a memory cache");
         ClassNode nativeNode, saver, engineNode;
         try (ZipFile zip = new ZipFile(path)) {
             nativeNode = read(zip, STORAGE); saver = read(zip, SAVER); engineNode = read(zip, ENGINE);
