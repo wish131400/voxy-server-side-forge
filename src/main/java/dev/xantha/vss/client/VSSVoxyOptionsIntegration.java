@@ -75,7 +75,7 @@ public final class VSSVoxyOptionsIntegration {
         }
         try {
             if (addPages(pages, createPages())) {
-                VSSLogger.info("Added Voxy Server Side options pages to Embeddium/Sodium options");
+                VSSLogger.info("Added Voxy Server Side Horizon options pages to Embeddium/Sodium options");
             }
         } catch (Throwable e) {
             VSSLogger.warn("Failed to build VSS options page; leaving video settings unchanged", e);

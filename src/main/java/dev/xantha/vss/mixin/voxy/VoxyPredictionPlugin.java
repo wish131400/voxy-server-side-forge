@@ -202,6 +202,8 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
             dev.xantha.vss.compat.transform.VoxyResidencyTransformer.instrument(node);
         if (mixin.endsWith(".VoxyQuadUploadMixin"))
             dev.xantha.vss.compat.transform.VoxyGeometryTransformer.instrument(node);
+        if (mixin.endsWith(".LithostitchedPlacementNoiseMixin"))
+            dev.xantha.vss.compat.transform.LithostitchedNoiseTransformer.instrument(node);
         if(mixin.endsWith(".FreeTerraForgedPredictionDecorationMixin"))
             dev.xantha.vss.compat.transform.FreeTerraForgedDecorationTransformer.instrument(node);
         if(mixin.endsWith(".PredictionVoxyNeighborSourceMixin"))

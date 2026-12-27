@@ -426,7 +426,8 @@ public final class ColumnStorageReadPipeline {
                             EncodedColumnData encoded = rawDiskData != null
                                             && rawDiskData.isDeliverable()
                                             && rawDiskData.sizeBytes() > 0
-                                    ? EncodedColumnData.encode(rawDiskData, 0L)
+                                    ? ColumnRegistryIdentity.encode(rawDiskData, 0L,
+                                            readContext.level().registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.BIOME))
                                     : null;
                             result.complete(encoded == null
                                     ? DiskNbtReadResult.miss(optionalTag.isEmpty())

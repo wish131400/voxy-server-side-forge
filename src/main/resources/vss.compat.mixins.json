@@ -18,6 +18,7 @@
     "minecraft.TrackedEntitySeenByAccessor"
   ],
   "client": [
+    "worldgen.LithostitchedPlacementNoiseMixin",
     "client.BumblezoneRegistryMixin",
     "client.SeasonalBiomeTintMixin",
     "client.WarfareVehicleRenderMixin",

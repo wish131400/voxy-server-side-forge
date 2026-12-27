@@ -7,6 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 class PlayerRequestStateTest {
+    @org.junit.jupiter.api.BeforeAll static void bootstrap() {
+        dev.xantha.vss.testutil.TerrainPredictionFixtures.bootstrap();
+    }
+
     @Test void disjointLandingDropsOldPreloadsWithoutRetiringNewScans() {
         var state = new PlayerRequestState();
         var level = net.minecraft.world.level.Level.OVERWORLD;

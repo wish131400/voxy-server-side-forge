@@ -16,6 +16,10 @@ import net.minecraft.network.FriendlyByteBuf;
 import org.junit.jupiter.api.Test;
 
 class ColumnPayloadSplitterTest {
+    @org.junit.jupiter.api.BeforeAll static void bootstrap() {
+        dev.xantha.vss.testutil.TerrainPredictionFixtures.bootstrap();
+    }
+
     @Test
     void fittingEncodedColumnDoesNotDecompressOrParseTheFrame() {
         byte[] deliberatelyInvalidZstdFrame = new byte[] {1, 2, 3, 4};

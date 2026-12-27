@@ -25,7 +25,7 @@ final class PredictionDecorationLevel extends FeatureStampLevel {
     private final ClientTerrainSampler terrain;
     @Override public net.minecraft.resources.ResourceLocation predictionDimension() { return terrain.profile().dimension(); }
     private final ClientTerrainSampler context;
-    net.minecraft.world.level.levelgen.RandomState predictionRandomState() {
+    @Override public net.minecraft.world.level.levelgen.RandomState predictionRandomState() {
         return context.randomStateContext();
     }
     @Override public ClientTerrainSampler predictionContext() { return context; }

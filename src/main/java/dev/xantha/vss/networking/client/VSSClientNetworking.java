@@ -657,8 +657,9 @@ public final class VSSClientNetworking {
             manager.tick();
         }
         var anchor = manager != null && serverEnabled && terrainBatchesEnabled() ? manager.terrainAnchor() : null;
-        if (anchor == null) PredictionTerrainHints.tick(false, 0, 0, 0);
-        else PredictionTerrainHints.tick(true, anchor.cx(), anchor.cz(), manager.serverReadRadius());
+        PredictionTerrainHints.tick(anchor != null, anchor == null ? 0 : anchor.cx(), anchor == null ? 0 : anchor.cz(),
+                anchor == null ? 0 : manager.serverReadRadius(), terrainRegionsEnabled(), wideTerrainRegionsEnabled(),
+                VSSClientNetworking::sendTerrainRegion);
         ClientPredictionState.tick();
         COLUMN_PROCESSOR.scheduleProcessing(serverEnabled);
         ModCompat.clientTick();

@@ -7,6 +7,8 @@ import io.netty.buffer.Unpooled;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.FriendlyByteBuf;
@@ -40,20 +42,31 @@ final class TerrainHintSampler {
             var result = new ArrayList<Point>(16);
             slots: for (int slot = 0; slot < 16; slot++) {
                 int x = (slot & 3) * 4, z = (slot >> 2) * 4, fluid = 0, top = 0;
+                Holder<Biome> surface = null;
                 for (var entry : sections.entrySet()) {
                     var section = entry.getValue();
                     for (int y = 15; y >= 0; y--) {
                         var state = section.getBlockState(x, y, z);
                         if (state.isAir()) continue;
+                        // A snow layer can hide the ice, including at a section boundary.
+                        // Keep ordinary snow on land and on packed ice as the visible surface.
+                        if (fluid == 0 && state.is(Blocks.SNOW)
+                                && frozenSurface(sections, entry.getKey(), x, y - 1, z)) continue;
                         int floor = entry.getKey() * 16 + y + 1;
-                        if (!state.getFluidState().isEmpty()) {
-                            int kind = state.is(Blocks.WATER) ? 1 : state.is(Blocks.LAVA) ? 2 : 0;
+                        // The frozen top of open water is no ground. The packet has no word for it and the client ices its own water.
+                        boolean frozen = fluid == 0 && state.is(Blocks.ICE) && frozenSurface(sections, entry.getKey(), x, y, z);
+                        if (frozen || !state.getFluidState().isEmpty()) {
+                            int kind = frozen || state.is(Blocks.WATER) ? 1 : state.is(Blocks.LAVA) ? 2 : 0;
                             if (kind == 0 || fluid != 0 && fluid != kind) continue slots;
-                            if (fluid == 0) top = floor;
+                            if (fluid == 0) {
+                                top = floor;
+                                // Water takes its colour from its surface: a deep bed can already lie in a cave biome.
+                                surface = section.getNoiseBiome(x >> 2, y >> 2, z >> 2);
+                            }
                             fluid = kind;
                             continue;
                         }
-                        var biome = section.getNoiseBiome(x >> 2, y >> 2, z >> 2).unwrapKey().orElse(null);
+                        var biome = (surface != null ? surface : section.getNoiseBiome(x >> 2, y >> 2, z >> 2)).unwrapKey().orElse(null);
                         if (biome != null) result.add(new Point(slot, floor, fluid == 0 ? floor : top, fluid,
                                 BuiltInRegistries.BLOCK.getKey(state.getBlock()), biome.location()));
                         continue slots;
@@ -62,6 +75,13 @@ final class TerrainHintSampler {
             }
             return result;
         } finally { buf.release(); }
+    }
+
+    private static boolean frozenSurface(Map<Integer, LevelChunkSection> sections, int sectionY, int x, int y, int z) {
+        var ice = sections.get(sectionY + (y >> 4));
+        if (ice == null || !ice.getBlockState(x, y & 15, z).is(Blocks.ICE)) return false;
+        var below = sections.get(sectionY + ((y - 1) >> 4));
+        return below != null && below.getBlockState(x, (y - 1) & 15, z).is(Blocks.WATER);
     }
 
     // Approximate overworld preview only. No chunk read, creation or claim of NBT absence.
