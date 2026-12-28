@@ -32,7 +32,8 @@ import net.minecraft.world.level.storage.LevelResource;
 
 public final class PersistentColumnLodStore {
     private static final int FILE_MAGIC = 0x5653534C;
-    private static final int FILE_VERSION_CURRENT = 8;
+    // Earlier files cannot distinguish missing surface sky light from a valid dark layer.
+    private static final int FILE_VERSION_CURRENT = 9;
     private static final int INDEX_MAGIC = 0x56535349;
     private static final int INDEX_VERSION_CURRENT = 3;
     private static final int REGION_SIZE = 32;
