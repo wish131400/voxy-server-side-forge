@@ -156,6 +156,7 @@ public class VSSServerConfig extends JsonConfig {
     @SerializedName("enablePredictionSync")
     public boolean enablePredictionSync = true;
     public volatile boolean enableTerrainHints = true;
+    public boolean playerFlightSkip = true;
     public boolean enableMissingTerrainHints = true;
     public int persistentColumnCacheMaxMiB = 10240;
     public int persistentColumnCacheRetentionDays = 7;
@@ -223,6 +224,7 @@ public class VSSServerConfig extends JsonConfig {
         help.put("enablePersistentColumnCache", "是否启用世界持久化 .vcl 缓存；默认 true。");
         help.put("enableNetworkColumnCompression", "是否压缩网络 LOD 数据；默认 true。");
         help.put("enableTerrainHints", "独立服务器地形协同开关，默认 true。用 /vss coop enable 或 disable 切换。关闭后客户端自行计算预览，真实区块同步和生成设置保持不变。启用列过滤时不可用。");
+        help.put("playerFlightSkip", "高速飞行跳过沿途区块，默认开启。服务端装有马赫计划时自动让路，其他模组通过原版玩家区块判定暂停加载时也会让路。仅限主世界未骑乘的玩家，需启用地形预测和生成。鞘翅或飞行能力水平速度至少 1.5 格/刻，其他装备需持续平飞至少 2.4 格/刻。预测净空至少 112 格时跳过沿途区块，减速、急转或下降时恢复。可能穿过未加载的建筑，降落前请提前减速。");
         help.put("enableMissingTerrainHints", "空闲时为缺少真实数据的远处主世界预览网格估算高度、水面和生物群系；不读取未知存档、不生成区块。");
         help.put("enablePredictionSync", "是否同步种子和维度生成元数据，让客户端生成远处预测地形；默认 true。");
         help.put("persistentColumnCacheMaxMiB", "持久化列缓存大小，单位 MiB；默认 10240（10 GiB）；范围 64-65536。");

@@ -7,6 +7,10 @@
   "compatibilityLevel": "JAVA_17",
   "mixins": [
     "ftbessentials.TeleportCommandsNoBlockingMixin",
+    "minecraft.FlightChunkMapMixin",
+    "minecraft.PlayerFlightPacketMixin",
+    "minecraft.PlayerFlightMovementMixin",
+    "minecraft.PlayerFlightTravelMixin",
     "minecraft.ChunkMapEntityTrackingAccessor",
     "minecraft.LevelBlockEntityTickerCompactionMixin",
     "minecraft.LevelBlockUpdateDirtyColumnMixin",

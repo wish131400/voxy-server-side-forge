@@ -1,6 +1,7 @@
 package dev.xantha.vss.mixin.voxy;
 
 import static org.objectweb.asm.Opcodes.*;
+import dev.xantha.vss.compat.VoxyFaceData.Reader;
 import java.util.List;
 import java.util.Set;
 import org.objectweb.asm.tree.*;
@@ -10,7 +11,6 @@ import org.spongepowered.asm.service.MixinService;
 
 /** Selects the render overlay as one unit before any of its target classes are loaded. */
 public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
-    private enum Reader { DIRECT, SURFACE, SURFACE_MIGRATION, UNSUPPORTED }
     private Reader overlay;
     private static final String VIEW = "me/cortex/voxy/common/world/SurfaceWorldView";
     private static final String COPY_FACE = "(I[JIJ)Z";
@@ -107,7 +107,12 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
     private static boolean method(ClassNode node, String name, String desc) {
         return node.methods.stream().anyMatch(m -> m.name.equals(name) && m.desc.equals(desc));
     }
+    private Boolean flightHooks;
     @Override public boolean shouldApplyMixin(String target, String mixin) {
+        if (mixin.contains(".minecraft.PlayerFlight") || mixin.contains(".minecraft.Flight")) {
+            if (flightHooks == null) flightHooks = dev.xantha.vss.compat.transform.FlightCompatibility.allowHooks();
+            return flightHooks;
+        }
         if (mixin.endsWith(".VoxyColdSectionMixin")) {
             try {
                 return dev.xantha.vss.compat.transform.VoxyResidencyTransformer.supportsSection(

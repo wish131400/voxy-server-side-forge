@@ -1,6 +1,7 @@
 package dev.xantha.vss.networking.server.generation;
 
 
+import dev.xantha.vss.networking.server.hints.PlayerFlight;
 import java.util.concurrent.CompletableFuture;
 import dev.xantha.vss.networking.server.compat.DcSharpTickets;
 import dev.xantha.vss.networking.server.state.PlayerRequestState;
@@ -208,6 +209,7 @@ public final class ChunkGenerationService {
             return true;
         }
 
+        if (!backgroundOwners.contains(playerUuid) && PlayerFlight.outside(playerUuid, level)) return false;
         ChunkPos pos = new ChunkPos(cx, cz);
         PendingGeneration generation = new PendingGeneration(pos, level, minimumTimestamp);
         generation.callbacks.add(callback);
@@ -1402,7 +1404,8 @@ public final class ChunkGenerationService {
                     player.getBlockX() >> 4, player.getBlockZ() >> 4);
             radiusLimited = !ticketWait
                     && !backgroundOwners.contains(requestKey.playerUuid())
-                    && distance > VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS;
+                    && (distance > VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS
+                        || PlayerFlight.outside(requestKey.playerUuid(), player.level()));
             if (!radiusLimited && distance <= maxSyncDistance()) return false;
         }
 
