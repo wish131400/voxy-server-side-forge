@@ -419,6 +419,13 @@ public final class VSSVoxyOptionsIntegration {
                         .setBinding((config, value) -> config.predictionDetail = PredictionDetail.option(value).configName(),
                                 config -> PredictionDetail.fromName(config.predictionDetail).ordinal())
                         .setImpact(OptionImpact.HIGH).build())
+                .add(OptionImpl.createBuilder(int.class, clientStorage)
+                        .setName(Component.translatable("vss.voxy_options.prediction_gpu_mode"))
+                        .setTooltip(Component.translatable("vss.voxy_options.prediction_gpu_mode.tooltip"))
+                        .setControl(option -> new SliderControl(option, 0, 3, 1, VSSVoxyOptionsIntegration::formatGpuMode))
+                        .setBinding((config, value) -> config.predictionGpuMode = VSSClientConfig.gpuModeName(value),
+                                VSSClientConfig::gpuModeIndex)
+                        .setImpact(OptionImpact.HIGH).build())
                 .add(tierOption)
                 .add(threadOption)
                 .build());
@@ -487,6 +494,10 @@ public final class VSSVoxyOptionsIntegration {
                 .setImpact(OptionImpact.HIGH).build();
         return new OptionPage(Component.translatable("vss.voxy_options.advanced_cpu"),
                 ImmutableList.of(OptionGroup.createBuilder().add(mode).add(reserve).build()));
+    }
+
+    private static Component formatGpuMode(int mode) {
+        return Component.translatable("vss.voxy_options.gpu_mode_" + VSSClientConfig.gpuModeName(mode));
     }
 
     private static int maxCoreMode() {

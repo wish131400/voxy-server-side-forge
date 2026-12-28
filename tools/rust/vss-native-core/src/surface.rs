@@ -8,6 +8,7 @@ use crate::{
     terrain::{Job, Terrain},
 };
 use serde_json::Value;
+mod buried;
 mod exterior;
 mod modded;
 #[cfg(test)]
@@ -104,6 +105,7 @@ struct Context<'a> {
     min_surface: i32,
 }
 pub struct Surface {
+    buried: Option<buried::Buried>,
     rule: Rule,
     pub(crate) uses_steep: bool,
     // Rules and their palette IDs are immutable for this world. Analyse their
@@ -201,6 +203,7 @@ impl Surface {
             i += r.next_bounded(16) as usize + 4;
         }
         let mut surface = Self {
+            buried: None,
             uses_steep: rule.uses_steep(),
             rule,
             summaries: std::collections::HashMap::new(),
@@ -218,6 +221,7 @@ impl Surface {
             packed_ice: palette.named("minecraft:packed_ice")?,
             snow: palette.named("minecraft:snow_block")?,
         };
+        surface.buried = buried::Buried::compile(&surface.rule, surface.default);
         surface.global_summary = surface.analyse_summaries(palette, None);
         if let Some(biomes) = doc["biomes"].as_object() {
             for name in biomes.keys() {
@@ -242,6 +246,10 @@ impl Surface {
             (graph.noise(self.band_offset, p[0] as f64, 0., p[2] as f64) * 4. + 0.5).floor() as i32;
         self.bands[(p[1] + offset + 192).rem_euclid(192) as usize]
     }
+    pub(crate) fn preserves_default(&self) -> bool {
+        matches!(self.rule, Rule::Block(id) if id == self.default)
+    }
+
     pub fn min_surface(&self, job: &mut Job<'_>, x: i32, z: i32, depth: i32) -> i32 {
         let xx = x & !15;
         let zz = z & !15;
@@ -591,29 +599,33 @@ impl Surface {
     }
 
     fn rule(&self, rule: &Rule, graph: &Graph, c: &Context<'_>) -> Option<StateId> {
+        self.rule_with_noise(rule, graph, c, &mut |id| graph.noise(id, c.p[0] as f64, 0., c.p[2] as f64))
+    }
+    fn rule_with_noise(&self, rule: &Rule, graph: &Graph, c: &Context<'_>,
+                       sample: &mut impl FnMut(usize) -> f64) -> Option<StateId> {
         match rule {
             Rule::Block(id) => Some(*id),
             Rule::Bands => Some(self.band(graph, c.p)),
-            Rule::Weighted { rules, columns } => self.rule(&rules[columns[((c.p[0] & 15)*16+(c.p[2]&15)) as usize]], graph, c),
+            Rule::Weighted { rules, columns } => self.rule_with_noise(&rules[columns[((c.p[0] & 15)*16+(c.p[2]&15)) as usize]], graph, c, sample),
             Rule::ModBands { states, frequency, noise_scale, noise } => {
                 let offset = graph.noise(*noise, (c.p[0] as f32 * frequency) as f64, 0.,
                     (c.p[2] as f32 * frequency) as f64) * *noise_scale as f64;
                 let y = (c.p[1] as i64).wrapping_add((offset + 0.5).floor() as i64);
                 Some(states[y.rem_euclid((states.len()-1) as i64) as usize])
             }
-            Rule::Sequence(rules) => rules.iter().find_map(|r| self.rule(r, graph, c)),
+            Rule::Sequence(rules) => rules.iter().find_map(|r| self.rule_with_noise(r, graph, c, sample)),
             Rule::Namespaced { base, sources } => {
                 let namespace = c.biome.split(':').next().unwrap_or("");
                 if let Some((_, rule)) = sources.iter().find(|(name, _)| name == namespace) {
-                    if let Some(state) = self.rule(rule, graph, c) {
+                    if let Some(state) = self.rule_with_noise(rule, graph, c, sample) {
                         return Some(state);
                     }
                 }
-                self.rule(base, graph, c)
+                self.rule_with_noise(base, graph, c, sample)
             }
             Rule::Condition(test, then) => {
-                if test.matches(graph, c) {
-                    self.rule(then, graph, c)
+                if test.matches_with_noise(graph, c, sample) {
+                    self.rule_with_noise(then, graph, c, sample)
                 } else {
                     None
                 }
@@ -708,11 +720,15 @@ impl Surface {
     }
 }
 impl Condition {
+    #[cfg(test)]
     fn matches(&self, g: &Graph, c: &Context<'_>) -> bool {
+        self.matches_with_noise(g, c, &mut |id| g.noise(id, c.p[0] as f64, 0., c.p[2] as f64))
+    }
+    fn matches_with_noise(&self, g: &Graph, c: &Context<'_>, sample: &mut impl FnMut(usize) -> f64) -> bool {
         match self {
             Self::Biome(names) => names.iter().any(|name| name == c.biome),
             Self::Noise(id, a, b) => {
-                let v = g.noise(*id, c.p[0] as f64, 0., c.p[2] as f64);
+                let v = sample(*id);
                 v >= *a && v <= *b
             }
             Self::Gradient(r, a, b) => {
@@ -736,7 +752,7 @@ impl Condition {
             Self::Steep => c.steep.get(),
             Self::Hole => c.depth <= 0,
             Self::Above => c.p[1] >= c.min_surface,
-            Self::Not(test) => !test.matches(g, c),
+            Self::Not(test) => !test.matches_with_noise(g, c, sample),
             Self::Stone(offset, add, secondary, ceiling) => {
                 let depth = if *ceiling { c.below } else { c.above };
                 let extra = if *secondary == 0 {
