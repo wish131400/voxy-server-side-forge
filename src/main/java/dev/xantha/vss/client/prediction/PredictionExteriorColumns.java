@@ -83,7 +83,7 @@ final class PredictionExteriorColumns {
     static int enrich(ClientColumnSample[] samples, int grid, int step, int baseX, int baseZ,
                       ClientTerrainSampler sampler, BooleanSupplier valid) {
         if (sampler.floatingTerrain()) return enrichFloating(samples, grid, step, baseX, baseZ, sampler, valid);
-        if (step > MAX_SPACING || sampler.interiorTerrain()) return 0;
+        if (step > MAX_SPACING || sampler.interiorTerrain() || sampler.providesFullColumns()) return 0;
         var queue = new ArrayDeque<Integer>();
         boolean[] queued = new boolean[samples.length];
         for (int z = 0; z < grid; z++) for (int x = 0; x < grid; x++) {
